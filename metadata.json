@@ -1,0 +1,6 @@
+{
+  "name": "دار التاج للساعات | Dar Al-Taj Horology",
+  "description": "أتيليه تفاعلي ثلاثي الأبعاد لتصميم ساعات أوتوماتيكية فاخرة مستوحاة من رولكس مع تخصيص الخامات والألوان والنقوش حسب الطلب.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

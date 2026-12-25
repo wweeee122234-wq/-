@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+:root {
+  --font-display-ar: 'Amiri', 'Cormorant Garamond', Georgia, serif;
+  --font-display-en: 'Cormorant Garamond', Georgia, serif;
+  --font-body-ar: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-mono-tech: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #0b0c0f;
+  color: #f3efe6;
+  font-family: var(--font-body-ar);
+}
+
+.font-display {
+  font-family: var(--font-display-ar);
+}
+
+.font-serif-latin {
+  font-family: var(--font-display-en);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono-tech);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek scrollbar for dock & drawers */
+.atelier-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.atelier-scroll::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb {
+  background: rgba(201, 169, 110, 0.28);
+  border-radius: 9999px;
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(201, 169, 110, 0.5);
+}
+
+/* Custom gold range slider */
+input[type='range'].atelier-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(201, 169, 110, 0.24);
+  outline: none;
+}
+
+input[type='range'].atelier-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: #d7b87d;
+  border: 2px solid #0e1014;
+  cursor: pointer;
+  transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type='range'].atelier-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type='range'].atelier-slider::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: #d7b87d;
+  border: 2px solid #0e1014;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
