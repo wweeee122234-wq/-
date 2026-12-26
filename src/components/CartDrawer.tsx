@@ -15,12 +15,17 @@ import {
   Check,
   Lock,
   Printer,
+  Mail,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { CartItem, MarketplaceOrder, PaymentGatewayId, UserAccount } from '../types/marketplace';
 import {
   BANK_WIRE_INFO,
   calculateCartTotal,
   calculatePaymentBreakdown,
+  calculateWatchOrderBankSplit,
+  DEFAULT_PLATFORM_COMMISSION_PCT,
   detectCardBrand,
   digitsOnly,
   extractCardLast4,
@@ -28,21 +33,26 @@ import {
   formatExpiryInput,
   formatUsdPrice,
   FREE_INSURED_SHIPPING_THRESHOLD_USD,
+  getAvailablePaymentGateways,
+  isValidBankIban,
   isValidEmail,
   isValidExpiry,
   isValidLuhn,
-  PAYMENT_GATEWAYS,
+  maskBankIban,
+  normalizeBankIban,
 } from '../utils/marketplaceLogic';
 
 interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
   account: UserAccount | null;
+  commissionRatePct?: number;
   onClose: () => void;
   onUpdateQty: (id: string, delta: number) => void;
   onRemoveItem: (id: string) => void;
   onOrderComplete: (order: MarketplaceOrder) => void;
   onOpenOrders: () => void;
+  onSendReceiptViaGmail?: (order: MarketplaceOrder) => void;
 }
 
 const GATEWAY_ICONS: Record<PaymentGatewayId, typeof CreditCard> = {
@@ -57,18 +67,20 @@ export function CartDrawer({
   open,
   items,
   account,
+  commissionRatePct = DEFAULT_PLATFORM_COMMISSION_PCT,
   onClose,
   onUpdateQty,
   onRemoveItem,
   onOrderComplete,
   onOpenOrders,
+  onSendReceiptViaGmail,
 }: CartDrawerProps) {
   const [step, setStep] = useState<'bag' | 'checkout' | 'done'>('bag');
   const [customerName, setCustomerName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentGatewayId>('card');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentGatewayId>('bank-wire');
 
   useEffect(() => {
     if (open && account) {
@@ -76,6 +88,8 @@ export function CartDrawer({
       setEmail((prev) => prev || account.email);
       setPhone((prev) => prev || account.phone || '');
       setCity((prev) => prev || account.city || '');
+      setBuyerBankName((prev) => prev || account.bankName || '');
+      setBuyerIban((prev) => prev || account.iban || '');
     }
   }, [open, account]);
 
@@ -85,31 +99,51 @@ export function CartDrawer({
   const [cardExpiry, setCardExpiry] = useState('');
   const [cardCvv, setCardCvv] = useState('');
 
-  // Bank wire reference & live config
+  // Buyer sending bank details (separated from platform commission account) & bank-wire controls
+  const [buyerBankName, setBuyerBankName] = useState('');
+  const [buyerIban, setBuyerIban] = useState('');
   const [wireReference, setWireReference] = useState('');
   const [copiedField, setCopiedField] = useState<'iban' | 'swift' | null>(null);
   const [bankWireInfo, setBankWireInfo] = useState(BANK_WIRE_INFO);
+  const [availableGatewayIds, setAvailableGatewayIds] = useState<string[]>(['bank-wire']);
   const [liveGateways, setLiveGateways] = useState<Record<string, boolean>>({});
+  const [ibanVisible, setIbanVisible] = useState(false);
+  const [revealedIban, setRevealedIban] = useState<string | null>(null);
+  const [revealedRawIban, setRevealedRawIban] = useState<string | null>(null);
+  const [revealingIban, setRevealingIban] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setIbanVisible(false);
+      setRevealedIban(null);
+      setRevealedRawIban(null);
+      return;
+    }
     fetch('/api/payments/config')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data?.bankWire?.iban && data?.bankWire?.beneficiary) {
+        if (data?.bankWire) {
           setBankWireInfo({
             bankName: data.bankWire.bankName || BANK_WIRE_INFO.bankName,
-            beneficiary: data.bankWire.beneficiary,
-            iban: data.bankWire.iban,
+            beneficiary: data.bankWire.beneficiary || BANK_WIRE_INFO.beneficiary,
+            maskedIban: data.bankWire.maskedIban || BANK_WIRE_INFO.maskedIban,
             swift: data.bankWire.swift || BANK_WIRE_INFO.swift,
+            purposeAr: data.bankWire.purposeAr || BANK_WIRE_INFO.purposeAr,
           });
+        }
+        if (Array.isArray(data?.gateways) && data.gateways.length > 0) {
+          const ids = data.gateways as string[];
+          setAvailableGatewayIds(ids);
+          setPaymentMethod((prev) =>
+            ids.includes(prev) ? prev : ((ids[0] as PaymentGatewayId) || 'bank-wire')
+          );
         }
         if (data?.liveGateways && typeof data.liveGateways === 'object') {
           setLiveGateways(data.liveGateways as Record<string, boolean>);
         }
       })
       .catch(() => {
-        // Retain fallback bank details
+        // Retain masked bank details and bank-wire fallback
       });
   }, [open]);
 
@@ -121,7 +155,14 @@ export function CartDrawer({
 
   const subtotal = calculateCartTotal(items);
   const breakdown = calculatePaymentBreakdown(subtotal, paymentMethod);
+  const bankSplit = calculateWatchOrderBankSplit(
+    items,
+    breakdown.shippingUsd,
+    breakdown.gatewayFeeUsd,
+    commissionRatePct
+  );
   const cardBrand = detectCardBrand(cardNumber);
+  const availableGateways = getAvailablePaymentGateways(availableGatewayIds);
 
   const copyText = (text: string, field: 'iban' | 'swift') => {
     try {
@@ -133,8 +174,50 @@ export function CartDrawer({
     }
   };
 
+  const handleWireIbanAction = async (mode: 'toggle' | 'copy') => {
+    if (mode === 'toggle' && ibanVisible) {
+      setIbanVisible(false);
+      return;
+    }
+    let formatted = revealedIban;
+    let raw = revealedRawIban;
+    if (!formatted || !raw) {
+      setRevealingIban(true);
+      try {
+        const res = await fetch('/api/payments/wire-account', { method: 'POST' });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            iban?: string;
+            formattedIban?: string;
+            maskedIban?: string;
+            bankName?: string;
+            beneficiary?: string;
+            swift?: string;
+          };
+          raw = data.iban || null;
+          formatted = data.formattedIban || data.iban || null;
+          setRevealedRawIban(raw);
+          setRevealedIban(formatted);
+        }
+      } catch {
+        // Ignore network errors cleanly
+      } finally {
+        setRevealingIban(false);
+      }
+    }
+    if (mode === 'toggle' && formatted) {
+      setIbanVisible(true);
+    }
+    if (mode === 'copy' && (raw || formatted)) {
+      copyText(raw || formatted || '', 'iban');
+    }
+  };
+
   const handleClose = () => {
     setFormError('');
+    setIbanVisible(false);
+    setRevealedIban(null);
+    setRevealedRawIban(null);
     if (step === 'done') setStep('bag');
     onClose();
   };
@@ -180,12 +263,24 @@ export function CartDrawer({
       }
     }
 
+    if (paymentMethod === 'bank-wire' && buyerIban.trim() && !isValidBankIban(buyerIban)) {
+      setFormError('صيغة رقم الآيبان البنكي للمشتري غير صحيحة.');
+      return;
+    }
+
     const linePayload = items.map((i) => ({
       titleAr: i.titleAr,
       quantity: i.quantity,
       unitPriceUsd: i.priceUsd,
+      sellerNameAr: i.sellerNameAr,
+      sellerBankName: i.sellerBankName,
+      sellerIbanMasked: i.sellerIbanMasked,
       kind: i.kind,
     }));
+
+    const resolvedBuyerIbanMasked = buyerIban.trim()
+      ? maskBankIban(buyerIban)
+      : account?.maskedIban || undefined;
 
     setSubmitting(true);
     try {
@@ -206,7 +301,7 @@ export function CartDrawer({
         throw new Error(intentData.error || 'تعذر تهيئة بوابة الدفع.');
       }
 
-      // 2. Confirm order using ONLY masked card summary (never raw PAN or CVV)
+      // 2. Confirm order using ONLY masked card / IBAN summaries (never raw PAN, CVV, or raw IBAN)
       const orderRes = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -218,6 +313,8 @@ export function CartDrawer({
           paymentMethod,
           paymentReference: intentData.paymentReference,
           items: linePayload,
+          ...(buyerBankName.trim() ? { buyerBankName: buyerBankName.trim() } : {}),
+          ...(resolvedBuyerIbanMasked ? { buyerIbanMasked: resolvedBuyerIbanMasked } : {}),
           ...(paymentMethod === 'card'
             ? { cardBrand, cardLast4: extractCardLast4(cardNumber) }
             : {}),
@@ -267,7 +364,7 @@ export function CartDrawer({
             {step === 'bag'
               ? 'سلة المشتريات'
               : step === 'checkout'
-                ? 'بيانات الشحن وبوابات الدفع'
+                ? 'بيانات الشحن والدفع'
                 : 'إيصال تأكيد الطلب'}
           </h2>
           <button
@@ -336,13 +433,38 @@ export function CartDrawer({
                     {formatUsdPrice(lastOrder.totalUsd)}
                   </span>
                 </div>
-                <div className="flex justify-between gap-3 text-[11px] text-[#9b9588]">
-                  <span>
-                    يشمل عمولة المنصة (<span dir="ltr" className="font-mono-num">{lastOrder.commissionRatePct}%</span>)
-                  </span>
-                  <span dir="ltr" className="font-mono-num">
-                    {formatUsdPrice(lastOrder.platformFeeUsd)}
-                  </span>
+                <div className="space-y-1.5 rounded-md border border-white/10 bg-[#0b0c10] p-2.5 text-[11px]">
+                  <div className="flex justify-between gap-3 text-emerald-300">
+                    <span>صافي مستحق البائع (لحساب البائع)</span>
+                    <span dir="ltr" className="font-mono-num font-semibold">
+                      {formatUsdPrice(lastOrder.sellerPayoutUsd)}
+                    </span>
+                  </div>
+                  {lastOrder.sellerBankSummary && (
+                    <div className="text-[10px] text-[#9b9588]">{lastOrder.sellerBankSummary}</div>
+                  )}
+                  <div className="flex justify-between gap-3 text-[#e4c890]">
+                    <span>
+                      عمولة المنصة (<span dir="ltr" className="font-mono-num">{lastOrder.commissionRatePct}%</span> من سعر الساعات)
+                    </span>
+                    <span dir="ltr" className="font-mono-num font-semibold">
+                      {formatUsdPrice(lastOrder.platformFeeUsd)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2 text-[10px] text-[#9b9588]">
+                    <span>حساب المنصة (للعمولة فقط)</span>
+                    <span dir="ltr" className="font-mono-num text-[#c9a96e]">
+                      {lastOrder.commissionAccountMasked || bankWireInfo.maskedIban}
+                    </span>
+                  </div>
+                  {(lastOrder.buyerBankName || lastOrder.buyerIbanMasked) && (
+                    <div className="flex justify-between gap-2 border-t border-white/8 pt-1 text-[10px] text-[#9b9588]">
+                      <span>حساب المشتري المحوِّل</span>
+                      <span dir="ltr" className="font-mono-num text-[#d6cdbc]">
+                        {[lastOrder.buyerBankName, lastOrder.buyerIbanMasked].filter(Boolean).join(' · ')}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -352,7 +474,7 @@ export function CartDrawer({
                 </div>
               ) : null}
 
-              <div className="mt-5 flex w-full gap-2">
+              <div className="mt-5 flex w-full flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => window.print()}
@@ -361,6 +483,19 @@ export function CartDrawer({
                   <Printer className="h-3.5 w-3.5" />
                   <span>طباعة</span>
                 </button>
+                {onSendReceiptViaGmail && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleClose();
+                      onSendReceiptViaGmail(lastOrder);
+                    }}
+                    className="flex flex-1 items-center justify-center gap-1.5 cursor-pointer rounded-md border border-[#c9a96e]/40 bg-[#c9a96e]/10 px-3 py-2.5 text-xs font-semibold text-[#e6cfa2] hover:bg-[#c9a96e]/20"
+                  >
+                    <Mail className="h-3.5 w-3.5" />
+                    <span>إرسال عبر Gmail</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -437,7 +572,7 @@ export function CartDrawer({
               {/* Payment Gateways Selection */}
               <div className="space-y-2.5 border-t border-white/10 pt-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-[#c9a96e]">اختر بوابة الدفع</h3>
+                  <h3 className="text-xs font-semibold text-[#c9a96e]">اختر طريقة الدفع</h3>
                   <span className="flex items-center gap-1 text-[10px] text-[#9b9588]">
                     <Lock className="h-3 w-3 text-[#c9a96e]" />
                     <span>{liveGateways[paymentMethod] ? 'اتصال مباشر مشفّر' : 'اتصال مشفّر وآمن'}</span>
@@ -445,7 +580,7 @@ export function CartDrawer({
                 </div>
 
                 <div className="space-y-2">
-                  {PAYMENT_GATEWAYS.map((gw) => {
+                  {availableGateways.map((gw) => {
                     const Icon = GATEWAY_ICONS[gw.id];
                     const selected = paymentMethod === gw.id;
                     return (
@@ -582,51 +717,148 @@ export function CartDrawer({
                 )}
 
                 {paymentMethod === 'bank-wire' && (
-                  <div className="space-y-2.5 rounded-lg border border-white/10 bg-black/35 p-3.5 text-xs">
-                    <div className="text-[#c9a96e]">بيانات التحويل البنكي</div>
-                    <div className="space-y-1.5 text-[11px]">
-                      <div className="flex justify-between gap-2">
-                        <span className="text-[#9b9588]">البنك</span>
-                        <span dir="ltr" className="text-[#f3efe6]">{bankWireInfo.bankName}</span>
+                  <div className="space-y-3 rounded-lg border border-white/10 bg-black/35 p-3.5 text-xs">
+                    {/* 1. Buyer sending bank account (separated) */}
+                    <div className="space-y-2 rounded-md border border-white/10 bg-[#0b0c10] p-3">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-[#f3efe6]">
+                          1. حساب المشتري المحوِّل (منفصل)
+                        </span>
+                        {buyerIban.trim() && isValidBankIban(buyerIban) && (
+                          <span dir="ltr" className="font-mono-num text-[10px] text-[#9b9588]">
+                            {maskBankIban(buyerIban)}
+                          </span>
+                        )}
                       </div>
-                      <div className="flex justify-between gap-2">
-                        <span className="text-[#9b9588]">المستفيد</span>
-                        <span dir="ltr" className="text-[#f3efe6]">{bankWireInfo.beneficiary}</span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#9b9588]">IBAN</span>
-                        <button
-                          type="button"
-                          onClick={() => copyText(bankWireInfo.iban, 'iban')}
-                          className="flex cursor-pointer items-center gap-1.5 font-mono-num text-[#e4c890] hover:underline"
-                          dir="ltr"
-                        >
-                          <span>{bankWireInfo.iban}</span>
-                          {copiedField === 'iban' ? (
-                            <Check className="h-3 w-3" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                        </button>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#9b9588]">SWIFT</span>
-                        <button
-                          type="button"
-                          onClick={() => copyText(bankWireInfo.swift, 'swift')}
-                          className="flex cursor-pointer items-center gap-1.5 font-mono-num text-[#f3efe6] hover:underline"
-                          dir="ltr"
-                        >
-                          <span>{bankWireInfo.swift}</span>
-                          {copiedField === 'swift' ? (
-                            <Check className="h-3 w-3" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                        </button>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <label className="block">
+                          <span className="mb-1 block text-[10px] text-[#9b9588]">بنك المشتري (اختياري)</span>
+                          <input
+                            type="text"
+                            value={buyerBankName}
+                            onChange={(e) => setBuyerBankName(e.target.value)}
+                            placeholder="الراجحي / الأهلي / الإنماء..."
+                            className="w-full rounded-md border border-white/15 bg-[#0f1116] px-2.5 py-1.5 text-xs text-[#f3efe6] placeholder:text-[#5c574f] focus:border-[#c9a96e] focus:outline-none"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-[10px] text-[#9b9588]">آيبان المشتري (اختياري — يُحفظ مموّهاً)</span>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={buyerIban}
+                            onChange={(e) => setBuyerIban(normalizeBankIban(e.target.value))}
+                            placeholder="SA0000000000000000000000"
+                            className="w-full rounded-md border border-white/15 bg-[#0f1116] px-2.5 py-1.5 text-left font-mono-num text-xs text-[#f3efe6] placeholder:text-[#5c574f] focus:border-[#c9a96e] focus:outline-none"
+                          />
+                        </label>
                       </div>
                     </div>
-                    <label className="block pt-1">
+
+                    {/* 2. Seller net proceeds account (separated) */}
+                    <div className="space-y-1.5 rounded-md border border-emerald-500/25 bg-emerald-500/6 p-3">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-emerald-300">
+                          2. حساب البائع (صافي قيمة الساعة)
+                        </span>
+                        <span dir="ltr" className="font-mono-num text-xs font-semibold text-emerald-300">
+                          {formatUsdPrice(bankSplit.sellerWatchPayoutUsd)}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-[#b5ad9e]">{bankSplit.sellerAccountsSummary}</p>
+                      {bankSplit.itemsBreakdown.length > 1 && (
+                        <ul className="space-y-0.5 border-t border-emerald-500/15 pt-1 text-[10px] text-[#9b9588]">
+                          {bankSplit.itemsBreakdown.map((ib, idx) => (
+                            <li key={idx} className="flex justify-between gap-2">
+                              <span className="truncate">{ib.titleAr} ({ib.sellerNameAr})</span>
+                              <span dir="ltr" className="font-mono-num text-emerald-300">
+                                {formatUsdPrice(ib.sellerNetUsd)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    {/* 3. Platform commission-only bank account (IBAN hidden by default) */}
+                    <div className="space-y-2 rounded-md border border-[#c9a96e]/30 bg-[#0b0c10] p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#e4c890]">
+                          3. حساب المنصة البنكي (للعمولة فقط — {bankSplit.commissionRatePct}%)
+                        </span>
+                        <span dir="ltr" className="font-mono-num text-xs font-semibold text-[#e4c890]">
+                          {formatUsdPrice(bankSplit.platformCommissionUsd)}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-[#9b9588]">
+                        {bankWireInfo.purposeAr || BANK_WIRE_INFO.purposeAr} · رقم الحساب مخفي لحماية الخصوصية.
+                      </p>
+                      <div className="space-y-1.5 text-[11px]">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-[#9b9588]">البنك</span>
+                          <span dir="ltr" className="text-[#f3efe6]">{bankWireInfo.bankName}</span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-[#9b9588]">المستفيد</span>
+                          <span dir="ltr" className="text-[#f3efe6]">{bankWireInfo.beneficiary}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-white/10 bg-[#08090c] px-2.5 py-2">
+                          <span className="text-[#9b9588]">IBAN</span>
+                          <div className="flex items-center gap-2">
+                            <span dir="ltr" className="font-mono-num text-[#e4c890]">
+                              {ibanVisible && revealedIban ? revealedIban : bankWireInfo.maskedIban}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={revealingIban}
+                              onClick={() => void handleWireIbanAction('toggle')}
+                              aria-label={ibanVisible ? 'إخفاء رقم الآيبان' : 'إظهار رقم الآيبان'}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded border border-white/15 px-2 py-0.5 text-[10px] text-[#d6cdbc] hover:border-[#c9a96e]/50 hover:text-[#f3efe6]"
+                            >
+                              {ibanVisible ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                              <span>{ibanVisible ? 'إخفاء' : 'إظهار'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={revealingIban}
+                              onClick={() => void handleWireIbanAction('copy')}
+                              aria-label="نسخ رقم الآيبان"
+                              className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#c9a96e]/35 bg-[#c9a96e]/10 px-2 py-0.5 text-[10px] text-[#e4c890] hover:bg-[#c9a96e]/20"
+                            >
+                              {copiedField === 'iban' ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                  <span>تم النسخ</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  <span>نسخ</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[#9b9588]">SWIFT</span>
+                          <button
+                            type="button"
+                            onClick={() => copyText(bankWireInfo.swift, 'swift')}
+                            className="flex cursor-pointer items-center gap-1.5 font-mono-num text-[#f3efe6] hover:underline"
+                            dir="ltr"
+                          >
+                            <span>{bankWireInfo.swift}</span>
+                            {copiedField === 'swift' ? (
+                              <Check className="h-3 w-3" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <label className="block pt-0.5">
                       <span className="mb-1 block text-[10px] text-[#9b9588]">رقم مرجع الحوالة (اختياري)</span>
                       <input
                         type="text"
@@ -780,6 +1012,20 @@ export function CartDrawer({
                   {formatUsdPrice(breakdown.totalUsd)}
                 </span>
               </div>
+              <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px] text-[#9b9588]">
+                <span>
+                  عمولة المنصة (<span dir="ltr" className="font-mono-num">{bankSplit.commissionRatePct}%</span>):{' '}
+                  <span dir="ltr" className="font-mono-num text-[#c9a96e]">
+                    {formatUsdPrice(bankSplit.platformCommissionUsd)}
+                  </span>
+                </span>
+                <span>
+                  لحساب البائع:{' '}
+                  <span dir="ltr" className="font-mono-num text-emerald-300">
+                    {formatUsdPrice(bankSplit.sellerWatchPayoutUsd)}
+                  </span>
+                </span>
+              </div>
             </div>
 
             {step === 'bag' ? (
@@ -788,7 +1034,7 @@ export function CartDrawer({
                 onClick={() => setStep('checkout')}
                 className="w-full cursor-pointer rounded-md bg-[#c9a96e] py-2.5 text-sm font-semibold text-[#111216] transition-colors hover:bg-[#dfc28b]"
               >
-                متابعة إلى بوابات الدفع
+                متابعة إلى الدفع
               </button>
             ) : (
               <div className="flex gap-2">

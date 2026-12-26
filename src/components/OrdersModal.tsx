@@ -1,15 +1,16 @@
 import { useState } from 'react';
-import { X, Package, ShieldCheck, Truck, CheckCircle2, Search } from 'lucide-react';
+import { X, Package, ShieldCheck, Truck, CheckCircle2, Search, Mail } from 'lucide-react';
 import { MarketplaceOrder } from '../types/marketplace';
 import { formatUsdPrice } from '../utils/marketplaceLogic';
 
 interface OrdersModalProps {
   open: boolean;
   orders: MarketplaceOrder[];
+  onSendReceiptViaGmail?: (order: MarketplaceOrder) => void;
   onClose: () => void;
 }
 
-export function OrdersModal({ open, orders, onClose }: OrdersModalProps) {
+export function OrdersModal({ open, orders, onSendReceiptViaGmail, onClose }: OrdersModalProps) {
   const [lookupNum, setLookupNum] = useState('');
   const [lookupResult, setLookupResult] = useState<{
     orderNumber: string;
@@ -157,42 +158,82 @@ export function OrdersModal({ open, orders, onClose }: OrdersModalProps) {
                   ))}
                 </ul>
 
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-2.5 text-[11px] text-[#9b9588]">
-                  <span>
-                    عمولة المنصة (<span dir="ltr" className="font-mono-num">{order.commissionRatePct ?? 2.5}%</span>):{' '}
-                    <span dir="ltr" className="font-mono-num text-[#e4c890]">
-                      {formatUsdPrice(order.platformFeeUsd ?? Math.round((order.subtotalUsd ?? order.totalUsd) * 0.025))}
+                <div className="mt-3 space-y-1.5 border-t border-white/8 pt-2.5 text-[11px] text-[#9b9588]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      لحساب المنصة البنكي (عمولة{' '}
+                      <span dir="ltr" className="font-mono-num">
+                        {order.commissionRatePct ?? 2.5}%
+                      </span>
+                      ):{' '}
+                      <span dir="ltr" className="font-mono-num text-[#e4c890]">
+                        {formatUsdPrice(
+                          order.platformFeeUsd ??
+                            Math.round((order.subtotalUsd ?? order.totalUsd) * 0.025)
+                        )}
+                      </span>
                     </span>
-                  </span>
-                  <span>
-                    صافي مستحق البائع:{' '}
-                    <span dir="ltr" className="font-mono-num text-[#d6cdbc]">
-                      {formatUsdPrice(
-                        order.sellerPayoutUsd ??
-                          Math.max(
-                            0,
-                            (order.subtotalUsd ?? order.totalUsd) -
-                              (order.platformFeeUsd ?? Math.round((order.subtotalUsd ?? order.totalUsd) * 0.025))
-                          )
+                    <span>
+                      لحساب البائع البنكي:{' '}
+                      <span dir="ltr" className="font-mono-num text-emerald-300">
+                        {formatUsdPrice(
+                          order.sellerPayoutUsd ??
+                            Math.max(
+                              0,
+                              (order.subtotalUsd ?? order.totalUsd) -
+                                (order.platformFeeUsd ??
+                                  Math.round((order.subtotalUsd ?? order.totalUsd) * 0.025))
+                            )
+                        )}
+                      </span>
+                    </span>
+                  </div>
+                  {(order.commissionAccountMasked || order.sellerBankSummary || order.buyerBankName || order.buyerIbanMasked) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#8f887b]">
+                      <span>
+                        {order.sellerBankSummary ? `البائع: ${order.sellerBankSummary}` : ''}
+                        {(order.buyerBankName || order.buyerIbanMasked)
+                          ? ` · المشتري: ${[order.buyerBankName, order.buyerIbanMasked].filter(Boolean).join(' ')}`
+                          : ''}
+                      </span>
+                      {order.commissionAccountMasked && (
+                        <span dir="ltr" className="font-mono-num text-[#c9a96e]">
+                          {order.commissionAccountMasked}
+                        </span>
                       )}
-                    </span>
-                  </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Compact Progress Timeline */}
-                <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/8 pt-3 text-[10px]">
-                  <div className="flex items-center gap-1.5 text-[#e4c890]">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>تأكيد الطلب</span>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/8 pt-3 text-[10px]">
+                  <div className="grid flex-1 grid-cols-3 gap-2">
+                    <div className="flex items-center gap-1.5 text-[#e4c890]">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>تأكيد الطلب</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[#9b9588]">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                      <span>تجهيز الطلب</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[#9b9588]">
+                      <Truck className="h-3.5 w-3.5 shrink-0" />
+                      <span>التسليم والشحن</span>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[#9b9588]">
-                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                    <span>تجهيز الطلب</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[#9b9588]">
-                    <Truck className="h-3.5 w-3.5 shrink-0" />
-                    <span>التسليم والشحن</span>
-                  </div>
+                  {onSendReceiptViaGmail && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onSendReceiptViaGmail(order);
+                      }}
+                      className="flex cursor-pointer items-center gap-1.5 rounded border border-[#c9a96e]/40 bg-[#c9a96e]/10 px-2.5 py-1 text-[11px] font-medium text-[#e4c890] hover:bg-[#c9a96e]/20"
+                    >
+                      <Mail className="h-3 w-3" />
+                      <span>إرسال الإيصال عبر Gmail</span>
+                    </button>
+                  )}
                 </div>
               </article>
             ))

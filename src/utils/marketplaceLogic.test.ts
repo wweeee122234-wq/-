@@ -349,4 +349,162 @@ test('condition grades and multi-photo gallery helpers work correctly', async ()
   assert.equal(canAddMoreImages(15), 0);
 });
 
+test('bank IBAN masking, grouping, and available gateway filtering work', async () => {
+  const { maskBankIban, formatGroupedIban, getAvailablePaymentGateways } = await import('./marketplaceLogic');
+
+  assert.equal(maskBankIban('SA9410000019700000446208'), 'SA94 •••• •••• •••• •••• 6208');
+  assert.equal(formatGroupedIban('sa9410000019700000446208'), 'SA94 1000 0019 7000 0044 6208');
+
+  const defaultOnly = getAvailablePaymentGateways();
+  assert.equal(defaultOnly.length, 1);
+  assert.equal(defaultOnly[0].id, 'bank-wire');
+
+  const bankOnly = getAvailablePaymentGateways(['bank-wire']);
+  assert.deepEqual(
+    bankOnly.map((g) => g.id),
+    ['bank-wire']
+  );
+});
+
+test('real-time chat helpers handle idempotency, server merge, and listing drafts', async () => {
+  const {
+    appendMessageToThreads,
+    upsertIncomingServerThread,
+    mergeServerThreads,
+    buildChatDraftFromListing,
+    getThreadIdForListing,
+  } = await import('./marketplaceLogic');
+
+  const meta = {
+    listingId: 'watch-chat-1',
+    listingTitleAr: 'رولكس دايتونا سيراميك',
+    listingBrand: 'Rolex',
+    listingReference: '126500LN',
+    sellerNameAr: 'معرض النخبة',
+    sellerPhone: '0501234567',
+    buyerName: 'فهد',
+    buyerPhone: '0551112222',
+  };
+
+  const msg1 = {
+    id: 'msg_1',
+    senderRole: 'buyer' as const,
+    senderName: 'فهد',
+    senderPhone: '0551112222',
+    body: 'السلام عليكم، هل الساعة متوفرة؟',
+    createdAt: '12:00',
+  };
+
+  let threads = appendMessageToThreads([], meta, msg1);
+  // Idempotent duplicate message ID must not append twice
+  threads = appendMessageToThreads(threads, meta, msg1);
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].messages.length, 1);
+
+  const serverReply = {
+    ...threads[0],
+    updatedAt: '12:02',
+    messages: [
+      msg1,
+      {
+        id: 'msg_2',
+        senderRole: 'seller' as const,
+        senderName: 'معرض النخبة',
+        senderPhone: '0501234567',
+        body: 'وعليكم السلام، نعم متوفرة وجاهزة للمعاينة',
+        createdAt: '12:02',
+      },
+    ],
+  };
+
+  threads = upsertIncomingServerThread(threads, serverReply);
+  assert.equal(threads[0].messages.length, 2);
+  assert.equal(threads[0].messages[1].senderRole, 'seller');
+
+  // Merge preserves unique threads and deduplicates messages
+  const merged = mergeServerThreads(threads, [serverReply]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].messages.length, 2);
+
+  const draft = buildChatDraftFromListing(INITIAL_WATCH_LISTINGS[0], {
+    id: 'u1',
+    provider: 'google-local',
+    fullName: 'سعد',
+    email: 'saad@example.com',
+    phone: '0508889999',
+    idType: 'saudi-national',
+    idNumber: '1012345678',
+    maskedId: '10•••••678',
+    pledgeAccepted: true,
+    createdAt: '2026',
+  });
+  assert.equal(draft.id, getThreadIdForListing(INITIAL_WATCH_LISTINGS[0].id));
+  assert.equal(draft.buyerName, 'سعد');
+  assert.equal(draft.buyerPhone, '0508889999');
+  assert.equal(draft.messages.length, 0);
+});
+
+test('separated bank accounts IBAN validation and watch-price commission split work accurately', async () => {
+  const {
+    normalizeBankIban,
+    isValidBankIban,
+    formatSellerBankLabel,
+    calculateWatchOrderBankSplit,
+  } = await import('./marketplaceLogic');
+
+  assert.equal(normalizeBankIban(' sa94 1000-0019 7000 0044 6208 '), 'SA9410000019700000446208');
+  assert.equal(isValidBankIban('SA94 1000 0019 7000 0044 6208'), true);
+  assert.equal(isValidBankIban('AE070331234567890123456'), true);
+  assert.equal(isValidBankIban('12345'), false);
+
+  assert.equal(
+    formatSellerBankLabel('سعد العتيبي', 'مصرف الراجحي', 'SA12 •••• •••• •••• •••• 9911'),
+    'مصرف الراجحي (SA12 •••• •••• •••• •••• 9911)'
+  );
+  assert.equal(formatSellerBankLabel('سعد العتيبي'), 'حساب البائع المباشر (سعد العتيبي)');
+
+  const split = calculateWatchOrderBankSplit(
+    [
+      {
+        id: 'w1',
+        titleAr: 'رولكس ديت جست 41',
+        subtitleAr: 'Rolex · جديد',
+        priceUsd: 10000,
+        quantity: 1,
+        sellerNameAr: 'خالد',
+        sellerBankName: 'بنك الرياض',
+        sellerIbanMasked: 'SA55 •••• •••• •••• •••• 1122',
+        kind: 'store-watch',
+      },
+      {
+        id: 'w2',
+        titleAr: 'أوميغا سبيدماستر',
+        subtitleAr: 'Omega · مستعمل',
+        priceUsd: 4000,
+        quantity: 1,
+        sellerNameAr: 'سارة',
+        sellerBankName: 'مصرف الإنماء',
+        sellerIbanMasked: 'SA88 •••• •••• •••• •••• 3344',
+        kind: 'store-watch',
+      },
+    ],
+    95,
+    45,
+    2.5
+  );
+
+  // Commission calculated strictly on watch prices (10000*2.5%=250, 4000*2.5%=100), never on shipping/COD fees
+  assert.equal(split.watchSubtotalUsd, 14000);
+  assert.equal(split.platformCommissionUsd, 350);
+  assert.equal(split.sellerWatchPayoutUsd, 13650);
+  assert.equal(split.shippingAndFeesUsd, 140);
+  assert.equal(split.buyerTotalPayableUsd, 14140);
+  assert.equal(split.itemsBreakdown.length, 2);
+  assert.equal(split.itemsBreakdown[0].commissionUsd, 250);
+  assert.equal(split.itemsBreakdown[0].sellerNetUsd, 9750);
+  assert.equal(split.itemsBreakdown[1].commissionUsd, 100);
+  assert.equal(split.itemsBreakdown[1].sellerNetUsd, 3900);
+  assert.ok(split.sellerAccountsSummary.includes('بنك الرياض'));
+  assert.ok(split.sellerAccountsSummary.includes('مصرف الإنماء'));
+});
 

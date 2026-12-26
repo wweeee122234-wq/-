@@ -1,4 +1,4 @@
-import { ShieldCheck, Lock } from 'lucide-react';
+import { ShieldCheck, Lock, Landmark } from 'lucide-react';
 import { AppSectionId } from '../types/marketplace';
 
 interface FooterProps {
@@ -6,7 +6,8 @@ interface FooterProps {
   onSelectSection: (section: AppSectionId) => void;
   onOpenMessages: () => void;
   onOpenOrders: () => void;
-  onOpenAccount: () => void;
+  onOpenGmail: () => void;
+  onOpenCommissionPayment: () => void;
 }
 
 export function Footer({
@@ -14,7 +15,8 @@ export function Footer({
   onSelectSection,
   onOpenMessages,
   onOpenOrders,
-  onOpenAccount,
+  onOpenGmail,
+  onOpenCommissionPayment,
 }: FooterProps) {
   return (
     <footer className="border-t border-white/10 bg-[#08090c] pt-14 pb-10">
@@ -26,12 +28,12 @@ export function Footer({
             </div>
             <p className="mt-3 max-w-sm text-xs leading-relaxed text-[#9b9588]">
               دار متخصصة في بيع وشراء واستبدال الساعات السويسرية الفاخرة الجديدة والمستعملة
-              عبر منصة مباشرة بين البائعين والمشترين الموثّقين ببوابات دفع متعددة.
+              عبر منصة مباشرة بين البائعين والمشترين.
             </p>
             <div className="mt-4 flex items-center gap-4 text-[11px] text-[#b5ad9e]">
               <span className="flex items-center gap-1.5">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#c9a96e]" />
-                <span>توثيق البائعين بالهوية والتعهد</span>
+                <span>توثيق البائعين والمشترين</span>
               </span>
               <span className="flex items-center gap-1.5">
                 <Lock className="h-3.5 w-3.5 text-[#c9a96e]" />
@@ -64,15 +66,6 @@ export function Footer({
               <li>
                 <button
                   type="button"
-                  onClick={onOpenAccount}
-                  className="cursor-pointer transition-colors hover:text-[#f3efe6]"
-                >
-                  حساب Google والهوية والتعهد
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
                   onClick={onOpenMessages}
                   className="cursor-pointer transition-colors hover:text-[#f3efe6]"
                 >
@@ -88,25 +81,32 @@ export function Footer({
                   تتبع الطلبات والإيصالات
                 </button>
               </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={onOpenGmail}
+                  className="cursor-pointer transition-colors hover:text-[#f3efe6]"
+                >
+                  بريد <span dir="ltr">Gmail</span>
+                </button>
+              </li>
             </ul>
           </div>
 
           <div className="md:col-span-4">
-            <h3 className="text-xs font-semibold text-[#c9a96e]">الفروع وبوابات الدفع</h3>
+            <h3 className="text-xs font-semibold text-[#c9a96e]">الفروع وطرق الدفع</h3>
             <p className="mt-3 text-xs text-[#a69f92]">
               الرياض · دبي · الدوحة · استشارات خاصة بالموعد المسبق
             </p>
-            <div className="mt-4 flex flex-wrap items-center gap-2 text-[10px] font-mono-num text-[#c6beb0]" dir="ltr">
-              {['Visa', 'Mastercard', 'Mada', 'Apple Pay', 'Tabby', 'Tamara', 'Bank Wire'].map(
-                (label) => (
-                  <span
-                    key={label}
-                    className="rounded border border-white/12 bg-white/[0.03] px-2.5 py-1"
-                  >
-                    {label}
-                  </span>
-                )
-              )}
+            <div className="mt-4 flex flex-wrap items-center gap-2 text-[11px] text-[#c6beb0]">
+              <button
+                type="button"
+                onClick={onOpenCommissionPayment}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-[#c9a96e]/35 bg-[#c9a96e]/10 px-3 py-1.5 text-[#e4c890] transition-colors hover:bg-[#c9a96e]/20"
+              >
+                <Landmark className="h-3.5 w-3.5" />
+                <span>التحويل البنكي لدفع العمولة</span>
+              </button>
             </div>
           </div>
         </div>

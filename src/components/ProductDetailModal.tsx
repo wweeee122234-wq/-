@@ -10,11 +10,17 @@ import {
   MessageCircle,
   MessageSquare,
   Send,
+  Copy,
+  Check,
+  Landmark,
 } from 'lucide-react';
 import { UserAccount, WatchListing } from '../types/marketplace';
 import {
   buildTelHref,
   buildWhatsAppInquiryUrl,
+  calculateSellerCommission,
+  DEFAULT_PLATFORM_COMMISSION_PCT,
+  formatSellerBankLabel,
   formatUsdPrice,
   getConditionGradeMeta,
   getListingContactPhone,
@@ -26,6 +32,8 @@ import {
 interface ProductDetailModalProps {
   listing: WatchListing | null;
   account: UserAccount | null;
+  commissionRatePct?: number;
+  activeThreadCount?: number;
   onClose: () => void;
   onAddToCart: (listing: WatchListing) => void;
   onDeleteUserListing?: (id: string) => void;
@@ -34,16 +42,20 @@ interface ProductDetailModalProps {
     payload: { buyerName: string; buyerPhone: string; body: string }
   ) => string;
   onOpenMessages: (threadId?: string) => void;
+  onStartChat: (listing: WatchListing) => void;
 }
 
 export function ProductDetailModal({
   listing,
   account,
+  commissionRatePct = DEFAULT_PLATFORM_COMMISSION_PCT,
+  activeThreadCount = 0,
   onClose,
   onAddToCart,
   onDeleteUserListing,
   onSendMessage,
   onOpenMessages,
+  onStartChat,
 }: ProductDetailModalProps) {
   const [activeIdx, setActiveIdx] = useState(0);
   const [composerOpen, setComposerOpen] = useState(false);
@@ -52,6 +64,7 @@ export function ProductDetailModal({
   const [msgText, setMsgText] = useState('');
   const [msgError, setMsgError] = useState('');
   const [sentThreadId, setSentThreadId] = useState<string | null>(null);
+  const [copiedPhone, setCopiedPhone] = useState(false);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -59,6 +72,7 @@ export function ProductDetailModal({
     setMsgText('');
     setMsgError('');
     setSentThreadId(null);
+    setCopiedPhone(false);
     setBuyerName(account?.fullName ?? '');
     setBuyerPhone(account?.phone ?? '');
   }, [listing?.id, account?.fullName, account?.phone]);
@@ -67,8 +81,13 @@ export function ProductDetailModal({
   const safeIdx = images.length > 0 ? Math.min(activeIdx, images.length - 1) : 0;
 
   useEffect(() => {
-    if (!listing || images.length <= 1) return;
+    if (!listing) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (images.length <= 1) return;
       if (
         document.activeElement?.tagName === 'INPUT' ||
         document.activeElement?.tagName === 'TEXTAREA'
@@ -83,7 +102,7 @@ export function ProductDetailModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [listing, images.length]);
+  }, [listing, images.length, onClose]);
 
   if (!listing) return null;
 
@@ -91,6 +110,12 @@ export function ProductDetailModal({
   const currentImg = images[safeIdx];
   const sellerLabel = getListingSellerLabel(listing);
   const contactPhone = getListingContactPhone(listing);
+  const commissionSplit = calculateSellerCommission(listing.priceUsd, commissionRatePct);
+  const sellerBankLabel = formatSellerBankLabel(
+    sellerLabel,
+    listing.sellerBankName,
+    listing.sellerIbanMasked
+  );
 
   const handlePrev = () => {
     if (images.length <= 1) return;
@@ -228,12 +253,37 @@ export function ProductDetailModal({
             <div className="rounded-lg border border-white/10 bg-[#0d0f14] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div>
-                  <span className="text-[#9b9588]">البائع: </span>
+                  <span className="text-[#9b9588]">صاحب الساعة: </span>
                   <span className="font-semibold text-[#f3efe6]">{sellerLabel}</span>
                 </div>
-                <span dir="ltr" className="font-mono-num text-[#e4c890]">
-                  {contactPhone}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span dir="ltr" className="font-mono-num text-[#e4c890]">
+                    {contactPhone}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(contactPhone).then(() => {
+                        setCopiedPhone(true);
+                        window.setTimeout(() => setCopiedPhone(false), 1800);
+                      });
+                    }}
+                    aria-label="نسخ رقم الجوال"
+                    className="flex cursor-pointer items-center gap-1 rounded border border-white/15 px-1.5 py-0.5 text-[10px] text-[#c6beb0] hover:border-[#c9a96e]/50 hover:text-[#f3efe6]"
+                  >
+                    {copiedPhone ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-400" />
+                        <span>تم النسخ</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        <span>نسخ</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="mt-3 grid grid-cols-3 gap-2">
@@ -248,7 +298,7 @@ export function ProductDetailModal({
                   href={buildWhatsAppInquiryUrl(contactPhone, listing.titleAr, listing.reference)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center justify-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-2 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/20"
+                  className="flex items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-2 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25"
                 >
                   <MessageCircle className="h-3.5 w-3.5" />
                   <span>واتساب</span>
@@ -256,15 +306,28 @@ export function ProductDetailModal({
                 <button
                   type="button"
                   onClick={() => {
-                    setComposerOpen((v) => !v);
-                    setSentThreadId(null);
+                    onClose();
+                    onStartChat(listing);
                   }}
                   className="flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[#c9a96e]/40 bg-[#c9a96e]/10 px-2.5 py-2 text-xs font-medium text-[#eed8ab] transition-colors hover:bg-[#c9a96e]/20"
                 >
                   <MessageSquare className="h-3.5 w-3.5" />
-                  <span>مراسلة</span>
+                  <span>
+                    دردشة{activeThreadCount > 0 ? ` (${activeThreadCount})` : ''}
+                  </span>
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setComposerOpen((v) => !v);
+                  setSentThreadId(null);
+                }}
+                className="mt-2 w-full cursor-pointer text-center text-[11px] text-[#9b9588] transition-colors hover:text-[#e4c890]"
+              >
+                {composerOpen ? 'إخفاء نموذج الرسالة السريعة' : 'أو أرسل رسالة سريعة من هنا'}
+              </button>
 
               {sentThreadId && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
@@ -348,6 +411,38 @@ export function ProductDetailModal({
                 >
                   {listing.conditionGradeAr || gradeMeta.shortAr}
                 </span>
+              </div>
+
+              <div className="mt-3.5 rounded-lg border border-[#c9a96e]/25 bg-[#0c0e13] p-3 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-[#e4c890]">
+                  <Landmark className="h-3.5 w-3.5 text-[#c9a96e]" />
+                  <span>تفصيل حساب عمولة المنصة وفصل الحسابات البنكية</span>
+                </div>
+                <div className="mt-2 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#9b9588]">سعر الساعة</span>
+                    <span dir="ltr" className="font-mono-num text-[#f3efe6]">
+                      {formatUsdPrice(commissionSplit.grossPriceUsd)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#9b9588]">
+                      عمولة المنصة (<span dir="ltr" className="font-mono-num">{commissionSplit.commissionRatePct}%</span> لحساب دار التاج فقط)
+                    </span>
+                    <span dir="ltr" className="font-mono-num font-semibold text-[#e4c890]">
+                      {formatUsdPrice(commissionSplit.platformFeeUsd)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-1.5">
+                    <span className="text-emerald-300">صافي لحساب البائع: {sellerBankLabel}</span>
+                    <span dir="ltr" className="font-mono-num font-semibold text-emerald-300">
+                      {formatUsdPrice(commissionSplit.sellerPayoutUsd)}
+                    </span>
+                  </div>
+                </div>
+                <p className="mt-2 text-[10px] leading-relaxed text-[#8f887b]">
+                  الحساب البنكي للمنصة مخصّص لتحصيل عمولة المنصة فقط ومنفصل عن حسابات البائعين والمشترين.
+                </p>
               </div>
 
               <p className="mt-4 text-sm leading-relaxed text-[#c9c1b3]">

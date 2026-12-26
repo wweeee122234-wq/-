@@ -14,6 +14,7 @@ import {
   WatchConditionGradeId,
   WatchConditionId,
   WatchListing,
+  WatchOrderBankSplit,
 } from '../types/marketplace';
 
 export type SortOption = 'featured' | 'price-asc' | 'price-desc' | 'year-desc';
@@ -247,12 +248,127 @@ export const PAYMENT_GATEWAYS: PaymentGatewayMeta[] = [
   },
 ];
 
-export const BANK_WIRE_INFO = {
-  beneficiary: 'DAR AL-TAJ HOROLOGY LLC',
-  bankName: 'Al Rajhi Bank — Corporate Account',
-  iban: 'SA44 8000 0456 6080 1234 5678',
-  swift: 'RJHISARI',
+export interface BankWireDisplayInfo {
+  beneficiary: string;
+  bankName: string;
+  maskedIban: string;
+  swift: string;
+  purposeAr?: string;
+}
+
+export const BANK_WIRE_INFO: BankWireDisplayInfo = {
+  beneficiary: 'DAR AL-TAJ Horology',
+  bankName: 'Saudi National Bank (SNB) — البنك الأهلي السعودي',
+  maskedIban: 'SA94 •••• •••• •••• •••• 6208',
+  swift: 'NCBKSAJE',
+  purposeAr: 'حساب المنصة لتحصيل عمولة المنصة فقط — منفصل عن حسابات البائعين والمشترين',
 };
+
+export function normalizeBankIban(iban: string): string {
+  return iban.replace(/\s+/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 34);
+}
+
+export function isValidBankIban(iban: string): boolean {
+  const clean = normalizeBankIban(iban);
+  return clean.length >= 15 && clean.length <= 34 && /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(clean);
+}
+
+export function maskBankIban(iban: string): string {
+  const clean = iban.replace(/\s+/g, '').toUpperCase();
+  if (clean.length < 8) return '••••••••••••••••';
+  return `${clean.slice(0, 4)} •••• •••• •••• •••• ${clean.slice(-4)}`;
+}
+
+export function formatGroupedIban(iban: string): string {
+  const clean = iban.replace(/\s+/g, '').toUpperCase();
+  return clean.replace(/(.{4})/g, '$1 ').trim();
+}
+
+export function formatSellerBankLabel(
+  sellerName?: string,
+  bankName?: string,
+  maskedIban?: string
+): string {
+  const cleanBank = bankName?.trim();
+  const cleanIban = maskedIban?.trim();
+  if (cleanBank && cleanIban) return `${cleanBank} (${cleanIban})`;
+  if (cleanBank) return cleanBank;
+  if (cleanIban) return `IBAN: ${cleanIban}`;
+  return sellerName?.trim()
+    ? `حساب البائع المباشر (${sellerName.trim()})`
+    : 'حساب البائع المباشر';
+}
+
+export function calculateWatchOrderBankSplit(
+  items: CartItem[],
+  shippingUsd: number,
+  gatewayFeeUsd: number,
+  commissionRatePct: number
+): WatchOrderBankSplit {
+  const rate = clampCommissionRate(commissionRatePct);
+  let watchSubtotalUsd = 0;
+  let platformCommissionUsd = 0;
+  let sellerWatchPayoutUsd = 0;
+
+  const sellerSummaries = new Set<string>();
+
+  const itemsBreakdown = items.map((item) => {
+    const qty = Math.max(1, Math.floor(item.quantity || 1));
+    const unit = Math.max(0, Math.round(Number(item.priceUsd) || 0));
+    const lineSubtotalUsd = unit * qty;
+    const comm = calculateSellerCommission(lineSubtotalUsd, rate);
+    const sellerNameAr = item.sellerNameAr?.trim() || 'DAR AL-TAJ Horology';
+    const sellerBankLabel = formatSellerBankLabel(
+      sellerNameAr,
+      item.sellerBankName,
+      item.sellerIbanMasked
+    );
+
+    watchSubtotalUsd += lineSubtotalUsd;
+    platformCommissionUsd += comm.platformFeeUsd;
+    sellerWatchPayoutUsd += comm.sellerPayoutUsd;
+    sellerSummaries.add(`${sellerNameAr}: ${sellerBankLabel}`);
+
+    return {
+      titleAr: item.titleAr,
+      quantity: qty,
+      unitPriceUsd: unit,
+      lineSubtotalUsd,
+      commissionUsd: comm.platformFeeUsd,
+      sellerNetUsd: comm.sellerPayoutUsd,
+      sellerNameAr,
+      sellerBankLabel,
+    };
+  });
+
+  const safeShipping = Math.max(0, Math.round(Number(shippingUsd) || 0));
+  const safeGatewayFee = Math.max(0, Math.round(Number(gatewayFeeUsd) || 0));
+  const shippingAndFeesUsd = safeShipping + safeGatewayFee;
+
+  return {
+    watchSubtotalUsd,
+    commissionRatePct: rate,
+    platformCommissionUsd,
+    sellerWatchPayoutUsd,
+    shippingAndFeesUsd,
+    buyerTotalPayableUsd: watchSubtotalUsd + shippingAndFeesUsd,
+    itemsBreakdown,
+    sellerAccountsSummary: Array.from(sellerSummaries).join(' · ') || 'حساب البائع المباشر',
+  };
+}
+
+export function getAvailablePaymentGateways(
+  enabledIds?: readonly string[]
+): PaymentGatewayMeta[] {
+  if (!enabledIds || enabledIds.length === 0) {
+    return PAYMENT_GATEWAYS.filter((gw) => gw.id === 'bank-wire');
+  }
+  const allowed = new Set(enabledIds);
+  const filtered = PAYMENT_GATEWAYS.filter((gw) => allowed.has(gw.id));
+  return filtered.length > 0
+    ? filtered
+    : PAYMENT_GATEWAYS.filter((gw) => gw.id === 'bank-wire');
+}
 
 export function calculatePaymentBreakdown(
   subtotalUsd: number,
@@ -518,6 +634,10 @@ export function getListingSellerLabel(listing: WatchListing): string {
   return listing.sellerNameAr?.trim() || 'DAR AL-TAJ Horology';
 }
 
+export function getThreadIdForListing(listingId: string): string {
+  return `thr_${listingId}`;
+}
+
 export function appendMessageToThreads(
   threads: MessageThread[],
   meta: {
@@ -533,15 +653,23 @@ export function appendMessageToThreads(
   },
   message: DirectMessage
 ): MessageThread[] {
-  const threadId = `thr_${meta.listingId}`;
+  const threadId = getThreadIdForListing(meta.listingId);
   const existingIdx = threads.findIndex((t) => t.id === threadId);
   if (existingIdx >= 0) {
+    const current = threads[existingIdx];
+    const hasDuplicate = current.messages.some((m) => m.id === message.id);
+    if (hasDuplicate) {
+      return threads;
+    }
     const updated: MessageThread = {
-      ...threads[existingIdx],
-      buyerName: meta.buyerName || threads[existingIdx].buyerName,
-      buyerPhone: meta.buyerPhone || threads[existingIdx].buyerPhone,
+      ...current,
+      listingBrand: current.listingBrand || meta.listingBrand,
+      listingReference: current.listingReference || meta.listingReference,
+      listingImageUrl: current.listingImageUrl || meta.listingImageUrl,
+      buyerName: meta.buyerName || current.buyerName,
+      buyerPhone: meta.buyerPhone || current.buyerPhone,
       updatedAt: message.createdAt,
-      messages: [...threads[existingIdx].messages, message],
+      messages: [...current.messages, message].slice(-100),
     };
     const rest = threads.filter((_, i) => i !== existingIdx);
     return [updated, ...rest];
@@ -561,6 +689,82 @@ export function appendMessageToThreads(
     messages: [message],
   };
   return [newThread, ...threads];
+}
+
+export function upsertIncomingServerThread(
+  threads: MessageThread[],
+  incoming: MessageThread
+): MessageThread[] {
+  const existingIdx = threads.findIndex((t) => t.id === incoming.id);
+  if (existingIdx < 0) {
+    return [incoming, ...threads];
+  }
+  const existing = threads[existingIdx];
+  const byMsgId = new Map<string, DirectMessage>();
+  for (const m of existing.messages) byMsgId.set(m.id, m);
+  for (const m of incoming.messages) byMsgId.set(m.id, m);
+
+  const merged: MessageThread = {
+    ...existing,
+    ...incoming,
+    listingBrand: incoming.listingBrand || existing.listingBrand,
+    listingReference: incoming.listingReference || existing.listingReference,
+    listingImageUrl: incoming.listingImageUrl || existing.listingImageUrl,
+    buyerName: incoming.buyerName || existing.buyerName,
+    buyerPhone: incoming.buyerPhone || existing.buyerPhone,
+    messages: Array.from(byMsgId.values()).slice(-100),
+  };
+  const rest = threads.filter((_, i) => i !== existingIdx);
+  return [merged, ...rest];
+}
+
+export function mergeServerThreads(
+  localThreads: MessageThread[],
+  serverThreads: MessageThread[]
+): MessageThread[] {
+  const byId = new Map<string, MessageThread>();
+  for (const thr of serverThreads) {
+    byId.set(thr.id, thr);
+  }
+  for (const local of localThreads) {
+    const existing = byId.get(local.id);
+    if (!existing) {
+      byId.set(local.id, local);
+      continue;
+    }
+    const byMsgId = new Map<string, DirectMessage>();
+    for (const m of local.messages) byMsgId.set(m.id, m);
+    for (const m of existing.messages) byMsgId.set(m.id, m);
+    byId.set(local.id, {
+      ...local,
+      ...existing,
+      listingBrand: existing.listingBrand || local.listingBrand,
+      listingReference: existing.listingReference || local.listingReference,
+      listingImageUrl: existing.listingImageUrl || local.listingImageUrl,
+      messages: Array.from(byMsgId.values()).slice(-100),
+    });
+  }
+  return Array.from(byId.values());
+}
+
+export function buildChatDraftFromListing(
+  listing: WatchListing,
+  account?: UserAccount | null
+): MessageThread {
+  return {
+    id: getThreadIdForListing(listing.id),
+    listingId: listing.id,
+    listingTitleAr: listing.titleAr,
+    listingBrand: listing.brand,
+    listingReference: listing.reference,
+    listingImageUrl: getListingImages(listing)[0] ?? listing.imageUrl,
+    sellerNameAr: getListingSellerLabel(listing),
+    sellerPhone: getListingContactPhone(listing),
+    buyerName: account?.fullName?.trim() || '',
+    buyerPhone: account?.phone?.trim() || '',
+    updatedAt: '',
+    messages: [],
+  };
 }
 
 export function isAccountVerifiedForSelling(account: UserAccount | null): boolean {

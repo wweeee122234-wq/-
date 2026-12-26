@@ -1,18 +1,17 @@
-import { ShieldCheck, ShoppingBag, User } from 'lucide-react';
-import { AppSectionId, UserAccount } from '../types/marketplace';
-import { isAccountVerifiedForSelling } from '../utils/marketplaceLogic';
+import { ShoppingBag } from 'lucide-react';
+import { AppSectionId } from '../types/marketplace';
 
 interface HeaderProps {
   activeSection: AppSectionId;
   cartCount: number;
   ordersCount: number;
   messagesCount: number;
-  account: UserAccount | null;
+  isGmailConnected: boolean;
   onSelectSection: (section: AppSectionId) => void;
   onOpenCart: () => void;
   onOpenOrders: () => void;
   onOpenMessages: () => void;
-  onOpenAccount: () => void;
+  onOpenGmail: () => void;
 }
 
 const NAV_ITEMS: { id: AppSectionId; label: string }[] = [
@@ -25,16 +24,13 @@ export function Header({
   cartCount,
   ordersCount,
   messagesCount,
-  account,
+  isGmailConnected,
   onSelectSection,
   onOpenCart,
   onOpenOrders,
   onOpenMessages,
-  onOpenAccount,
+  onOpenGmail,
 }: HeaderProps) {
-  const isVerified = isAccountVerifiedForSelling(account);
-  const shortName = account?.fullName.trim().split(/\s+/)[0] ?? '';
-
   return (
     <header className="fixed inset-x-0 top-0 z-40 border-b border-[#c9a96e]/15 bg-[#0a0b0e]">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 md:px-8">
@@ -81,28 +77,20 @@ export function Header({
           >
             طلباتي{ordersCount > 0 ? ` (${ordersCount})` : ''}
           </button>
-        </nav>
-
-        {/* Zone 3: Account status + Primary Cart CTA */}
-        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onOpenAccount}
-            aria-label={isVerified ? `حساب ${shortName} الموثق` : 'تسجيل الدخول بحساب Google'}
-            className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer rounded-md border px-3 py-2 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#c9a96e] ${
-              isVerified
-                ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15'
-                : 'border-white/15 bg-white/[0.03] text-[#e6dfd1] hover:border-[#c9a96e]/50 hover:text-[#f3efe6]'
-            }`}
+            onClick={onOpenGmail}
+            className="flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border-b border-transparent pb-0.5 text-sm text-[#aba496] transition-colors duration-200 hover:border-[#c9a96e]/50 hover:text-[#f3efe6] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#c9a96e]"
           >
-            {isVerified ? (
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <User className="h-3.5 w-3.5 shrink-0 text-[#c9a96e]" />
+            <span dir="ltr">Gmail</span>
+            {isGmailConnected && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
             )}
-            <span className="max-w-[90px] truncate">{isVerified ? shortName : 'دخول Google'}</span>
           </button>
+        </nav>
 
+        {/* Zone 3: Primary Cart CTA */}
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenCart}
@@ -148,8 +136,14 @@ export function Header({
         >
           طلباتي
         </button>
+        <button
+          type="button"
+          onClick={onOpenGmail}
+          className="whitespace-nowrap shrink-0 text-[11px] font-medium text-[#9e978a]"
+        >
+          <span dir="ltr">Gmail</span>
+        </button>
       </nav>
     </header>
   );
 }
-

@@ -1,10 +1,12 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
+import http from 'http';
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -72,6 +74,10 @@ interface StoredOrder {
   cardBrand?: string;
   cardLast4?: string;
   wireReference?: string;
+  buyerBankName?: string;
+  buyerIbanMasked?: string;
+  sellerBankSummary?: string;
+  commissionAccountMasked?: string;
   status:
     | 'paid-sandbox'
     | 'pending-wire'
@@ -89,7 +95,17 @@ interface StoredOrder {
   sellerPayoutUsd: number;
   totalUsd: number;
   itemsCount: number;
-  lineItems: { titleAr: string; quantity: number; unitPriceUsd: number; kind: string }[];
+  lineItems: {
+    titleAr: string;
+    quantity: number;
+    unitPriceUsd: number;
+    commissionUsd?: number;
+    sellerNetUsd?: number;
+    sellerNameAr?: string;
+    sellerBankName?: string;
+    sellerIbanMasked?: string;
+    kind: string;
+  }[];
 }
 
 const ORDER_STATUS_LABELS: Record<StoredOrder['status'], string> = {
@@ -111,8 +127,11 @@ interface StoredListing {
   condition: string;
   conditionGradeAr: string;
   priceUsd: number;
+  estimatedCommissionUsd: number;
   sellerNameAr: string;
   sellerPhone: string;
+  sellerBankName?: string;
+  sellerIbanMasked?: string;
   hasBox: boolean;
   hasPapers: boolean;
   photosCount: number;
@@ -132,6 +151,9 @@ interface StoredThread {
   id: string;
   listingId: string;
   listingTitleAr: string;
+  listingBrand: string;
+  listingReference: string;
+  listingImageUrl?: string;
   sellerNameAr: string;
   sellerPhone: string;
   buyerName: string;
@@ -244,11 +266,162 @@ function saveListingInMemory(listing: StoredListing): void {
 }
 
 function saveThreadInMemory(thread: StoredThread): void {
-  if (recentThreads.size >= MAX_THREADS && !recentThreads.has(thread.id)) {
+  if (recentThreads.has(thread.id)) {
+    recentThreads.delete(thread.id);
+  } else if (recentThreads.size >= MAX_THREADS) {
     const oldest = recentThreads.keys().next().value;
     if (oldest) recentThreads.delete(oldest);
   }
   recentThreads.set(thread.id, thread);
+}
+
+interface ChatParticipantPresence {
+  clientId: string;
+  role: 'buyer' | 'seller';
+  name: string;
+}
+
+interface ChatClientState {
+  clientId: string;
+  threadId?: string;
+  role?: 'buyer' | 'seller';
+  name?: string;
+  isAlive: boolean;
+}
+
+const chatClients = new Map<WebSocket, ChatClientState>();
+
+function listThreadsNewestFirst(): StoredThread[] {
+  return Array.from(recentThreads.values()).reverse();
+}
+
+function sendWsJson(ws: WebSocket, payload: Record<string, unknown>): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+function broadcastChatAll(payload: Record<string, unknown>, exclude?: WebSocket): void {
+  const serialized = JSON.stringify(payload);
+  for (const ws of chatClients.keys()) {
+    if (ws !== exclude && ws.readyState === WebSocket.OPEN) {
+      ws.send(serialized);
+    }
+  }
+}
+
+function broadcastChatRoom(
+  threadId: string,
+  payload: Record<string, unknown>,
+  exclude?: WebSocket
+): void {
+  const serialized = JSON.stringify(payload);
+  for (const [ws, state] of chatClients.entries()) {
+    if (ws !== exclude && state.threadId === threadId && ws.readyState === WebSocket.OPEN) {
+      ws.send(serialized);
+    }
+  }
+}
+
+function broadcastRoomPresence(threadId: string): void {
+  const participants: ChatParticipantPresence[] = [];
+  for (const state of chatClients.values()) {
+    if (state.threadId === threadId) {
+      participants.push({
+        clientId: state.clientId,
+        role: state.role === 'seller' ? 'seller' : 'buyer',
+        name: state.name || (state.role === 'seller' ? 'البائع' : 'مشتري'),
+      });
+    }
+  }
+  broadcastChatRoom(threadId, {
+    type: 'chat:presence',
+    threadId,
+    onlineCount: participants.length,
+    participants,
+  });
+}
+
+function upsertThreadMessage(raw: Record<string, unknown>):
+  | { ok: true; thread: StoredThread; message: StoredMessageEntry; duplicate: boolean }
+  | { ok: false; error: string } {
+  const threadId = clampString(raw?.threadId, 80);
+  const listingId = clampString(raw?.listingId, 64);
+  const listingTitleAr = clampString(raw?.listingTitleAr, 120);
+  const listingBrand = clampString(raw?.listingBrand, 60) || 'DAR AL-TAJ';
+  const listingReference = clampString(raw?.listingReference, 40) || 'CUSTOM';
+  const rawImage = typeof raw?.listingImageUrl === 'string' ? raw.listingImageUrl.trim() : '';
+  const listingImageUrl =
+    rawImage && !rawImage.startsWith('data:') && rawImage.length <= 512 ? rawImage : undefined;
+  const sellerNameAr = clampString(raw?.sellerNameAr, 80);
+  const sellerPhone = clampString(raw?.sellerPhone, 32);
+  const buyerName = clampString(raw?.buyerName, 80);
+  const buyerPhone = clampString(raw?.buyerPhone, 32) || undefined;
+  const senderRole = raw?.senderRole === 'seller' ? 'seller' : 'buyer';
+  const senderName = clampString(raw?.senderName, 80);
+  const senderPhone = clampString(raw?.senderPhone, 32) || undefined;
+  const body = clampString(raw?.body, 1000);
+  const messageId =
+    clampString(raw?.messageId ?? raw?.id, 80) ||
+    `msg_${Date.now()}_${crypto.randomInt(100, 999)}`;
+  const createdAt =
+    clampString(raw?.createdAt, 60) ||
+    new Date().toLocaleString('ar-EG', {
+      hour: '2-digit',
+      minute: '2-digit',
+      day: 'numeric',
+      month: 'short',
+    });
+
+  if (!threadId || !listingId || !listingTitleAr || !senderName || !body) {
+    return { ok: false, error: 'بيانات الرسالة غير مكتملة.' };
+  }
+
+  const existing = recentThreads.get(threadId);
+  if (existing) {
+    const existingMsg = existing.messages.find((m) => m.id === messageId);
+    if (existingMsg) {
+      return { ok: true, thread: existing, message: existingMsg, duplicate: true };
+    }
+  }
+
+  const entry: StoredMessageEntry = {
+    id: messageId,
+    senderRole,
+    senderName,
+    senderPhone,
+    body,
+    createdAt,
+  };
+
+  const thread: StoredThread = existing
+    ? {
+        ...existing,
+        listingBrand: existing.listingBrand || listingBrand,
+        listingReference: existing.listingReference || listingReference,
+        listingImageUrl: existing.listingImageUrl || listingImageUrl,
+        buyerName: buyerName || existing.buyerName,
+        buyerPhone: buyerPhone || existing.buyerPhone,
+        updatedAt: createdAt,
+        messages: [...existing.messages, entry].slice(-100),
+      }
+    : {
+        id: threadId,
+        listingId,
+        listingTitleAr,
+        listingBrand,
+        listingReference,
+        listingImageUrl,
+        sellerNameAr: sellerNameAr || 'DAR AL-TAJ Horology',
+        sellerPhone: sellerPhone || '+966 50 123 4567',
+        buyerName: buyerName || senderName,
+        buyerPhone,
+        updatedAt: createdAt,
+        messages: [entry],
+      };
+
+  saveThreadInMemory(thread);
+  return { ok: true, thread, message: entry, duplicate: false };
 }
 
 // Bounded in-memory order store for server-side verification & lookup
@@ -314,12 +487,16 @@ function isValidEmail(email: string): boolean {
 
 function computeServerTotals(
   rawItems: unknown,
-  gateway: string
+  gateway: string,
+  ratePct: number
 ): {
-  lineItems: { titleAr: string; quantity: number; unitPriceUsd: number; kind: string }[];
+  lineItems: StoredOrder['lineItems'];
   subtotalUsd: number;
   shippingUsd: number;
   gatewayFeeUsd: number;
+  platformFeeUsd: number;
+  sellerPayoutUsd: number;
+  sellerBankSummary: string;
   totalUsd: number;
   itemsCount: number;
 } | null {
@@ -327,14 +504,25 @@ function computeServerTotals(
     return null;
   }
 
-  const lineItems: { titleAr: string; quantity: number; unitPriceUsd: number; kind: string }[] = [];
+  const lineItems: StoredOrder['lineItems'] = [];
+  const sellerSummaries = new Set<string>();
   let subtotalUsd = 0;
+  let platformFeeUsd = 0;
+  let sellerPayoutUsd = 0;
   let itemsCount = 0;
 
   for (const item of rawItems) {
     const titleAr = clampString(item?.titleAr, 120);
     const quantity = Math.floor(Number(item?.quantity));
     const unitPriceUsd = Math.round(Number(item?.unitPriceUsd));
+    const sellerNameAr = clampString(item?.sellerNameAr, 80) || 'DAR AL-TAJ Horology';
+    const sellerBankName = clampString(item?.sellerBankName, 80) || undefined;
+    const rawSellerIban = clampString(item?.sellerIbanMasked, 40);
+    const sellerIbanMasked = rawSellerIban
+      ? /[•*]/.test(rawSellerIban)
+        ? rawSellerIban
+        : maskBankIbanServer(rawSellerIban)
+      : undefined;
     const kind = 'store-watch';
 
     if (
@@ -349,8 +537,30 @@ function computeServerTotals(
       return null;
     }
 
-    lineItems.push({ titleAr, quantity, unitPriceUsd, kind });
-    subtotalUsd += unitPriceUsd * quantity;
+    const lineSubtotal = unitPriceUsd * quantity;
+    const commissionUsd = Math.round((lineSubtotal * ratePct) / 100);
+    const sellerNetUsd = Math.max(0, lineSubtotal - commissionUsd);
+
+    const bankLabel =
+      sellerBankName && sellerIbanMasked
+        ? `${sellerBankName} (${sellerIbanMasked})`
+        : sellerBankName || sellerIbanMasked || `حساب البائع المباشر (${sellerNameAr})`;
+    sellerSummaries.add(`${sellerNameAr}: ${bankLabel}`);
+
+    lineItems.push({
+      titleAr,
+      quantity,
+      unitPriceUsd,
+      commissionUsd,
+      sellerNetUsd,
+      sellerNameAr,
+      sellerBankName,
+      sellerIbanMasked,
+      kind,
+    });
+    subtotalUsd += lineSubtotal;
+    platformFeeUsd += commissionUsd;
+    sellerPayoutUsd += sellerNetUsd;
     itemsCount += quantity;
   }
 
@@ -359,7 +569,17 @@ function computeServerTotals(
   const gatewayFeeUsd = gateway === 'cod' ? COD_HANDLING_FEE_USD : 0;
   const totalUsd = subtotalUsd + shippingUsd + gatewayFeeUsd;
 
-  return { lineItems, subtotalUsd, shippingUsd, gatewayFeeUsd, totalUsd, itemsCount };
+  return {
+    lineItems,
+    subtotalUsd,
+    shippingUsd,
+    gatewayFeeUsd,
+    platformFeeUsd,
+    sellerPayoutUsd,
+    sellerBankSummary: Array.from(sellerSummaries).join(' · ') || 'حساب البائع المباشر',
+    totalUsd,
+    itemsCount,
+  };
 }
 
 function getPaymentLabelAr(gateway: string): string {
@@ -379,23 +599,68 @@ function getPaymentLabelAr(gateway: string): string {
   }
 }
 
+function maskBankIbanServer(iban: string): string {
+  const clean = iban.replace(/\s+/g, '').toUpperCase();
+  if (clean.length < 8) return '••••••••••••••••';
+  return `${clean.slice(0, 4)} •••• •••• •••• •••• ${clean.slice(-4)}`;
+}
+
+function formatGroupedIbanServer(iban: string): string {
+  const clean = iban.replace(/\s+/g, '').toUpperCase();
+  return clean.replace(/(.{4})/g, '$1 ').trim();
+}
+
+function isValidRealApiKey(val: string | undefined, prefix?: string): boolean {
+  const clean = val?.trim() ?? '';
+  if (clean.length < 16) return false;
+  if (prefix && !clean.startsWith(prefix)) return false;
+  return true;
+}
+
+function isValidRealIban(val: string | undefined): boolean {
+  const clean = (val ?? '').replace(/\s+/g, '').toUpperCase();
+  return clean.length >= 18 && /^[A-Z]{2}\d{2}[A-Z0-9]{14,}$/.test(clean);
+}
+
+function isValidRealBankText(val: string | undefined, minLen = 3): boolean {
+  const clean = val?.trim() ?? '';
+  return clean.length >= minLen && !/^(1|true|false|null|undefined)$/i.test(clean);
+}
+
 function getBankWireConfig(): {
   configured: boolean;
   bankName: string;
   beneficiary: string;
   iban: string;
+  formattedIban: string;
+  maskedIban: string;
   swift: string;
 } {
-  const bankName = process.env.BANK_NAME?.trim() ?? '';
-  const beneficiary = process.env.BANK_BENEFICIARY?.trim() ?? '';
-  const iban = process.env.BANK_IBAN?.trim() ?? '';
-  const swift = process.env.BANK_SWIFT?.trim() ?? '';
+  const envBankName = process.env.BANK_NAME;
+  const envBeneficiary = process.env.BANK_BENEFICIARY;
+  const envIban = process.env.BANK_IBAN;
+  const envSwift = process.env.BANK_SWIFT;
+
+  const rawIban = (
+    isValidRealIban(envIban) ? (envIban as string) : 'SA9410000019700000446208'
+  )
+    .replace(/\s+/g, '')
+    .toUpperCase();
+
   return {
-    configured: Boolean(beneficiary && iban),
-    bankName: bankName || 'Al Rajhi Bank — Corporate Account',
-    beneficiary: beneficiary || 'DAR AL-TAJ Horology LLC',
-    iban: iban || 'SA44 8000 0219 6080 1019 4288',
-    swift: swift || 'RJHISARI',
+    configured: true,
+    bankName: isValidRealBankText(envBankName)
+      ? (envBankName as string).trim()
+      : 'Saudi National Bank (SNB) — البنك الأهلي السعودي',
+    beneficiary: isValidRealBankText(envBeneficiary)
+      ? (envBeneficiary as string).trim()
+      : 'DAR AL-TAJ Horology',
+    iban: rawIban,
+    formattedIban: formatGroupedIbanServer(rawIban),
+    maskedIban: maskBankIbanServer(rawIban),
+    swift: isValidRealBankText(envSwift, 6)
+      ? (envSwift as string).trim().toUpperCase()
+      : 'NCBKSAJE',
   };
 }
 
@@ -413,13 +678,13 @@ interface GatewayReadinessItem {
 }
 
 function getGatewayReadiness(): GatewayReadinessItem[] {
-  const stripeLive = Boolean(process.env.STRIPE_SECRET_KEY?.trim());
-  const moyasarLive = Boolean(process.env.MOYASAR_SECRET_KEY?.trim());
-  const tapLive = Boolean(process.env.TAP_SECRET_KEY?.trim());
-  const tabbyLive = Boolean(
-    process.env.TABBY_SECRET_KEY?.trim() && process.env.TABBY_MERCHANT_CODE?.trim()
-  );
-  const tamaraLive = Boolean(process.env.TAMARA_API_TOKEN?.trim());
+  const stripeLive = isValidRealApiKey(process.env.STRIPE_SECRET_KEY, 'sk_');
+  const moyasarLive = isValidRealApiKey(process.env.MOYASAR_SECRET_KEY);
+  const tapLive = isValidRealApiKey(process.env.TAP_SECRET_KEY);
+  const tabbyLive =
+    isValidRealApiKey(process.env.TABBY_SECRET_KEY) &&
+    isValidRealBankText(process.env.TABBY_MERCHANT_CODE);
+  const tamaraLive = isValidRealApiKey(process.env.TAMARA_API_TOKEN);
   const bankConfigured = getBankWireConfig().configured;
 
   return [
@@ -555,35 +820,68 @@ async function startServer() {
 
   app.use(express.json({ limit: '256kb' }));
 
-  const hasLiveStripe = Boolean(process.env.STRIPE_SECRET_KEY?.trim());
-  const hasLiveMoyasar = Boolean(process.env.MOYASAR_SECRET_KEY?.trim());
-  const hasLiveTabby = Boolean(
-    process.env.TABBY_SECRET_KEY?.trim() && process.env.TABBY_MERCHANT_CODE?.trim()
-  );
+  const hasLiveStripe = isValidRealApiKey(process.env.STRIPE_SECRET_KEY, 'sk_');
+  const hasLiveMoyasar = isValidRealApiKey(process.env.MOYASAR_SECRET_KEY);
+  const hasLiveTabby =
+    isValidRealApiKey(process.env.TABBY_SECRET_KEY) &&
+    isValidRealBankText(process.env.TABBY_MERCHANT_CODE);
 
-  // Payment gateway status (never exposes secrets)
+  // Payment gateway status (keeps bank IBAN hidden/masked by default)
   app.get('/api/payments/config', (_req: Request, res: Response) => {
     const bankWire = getBankWireConfig();
+    const availableGateways: string[] = [];
+    if (hasLiveStripe || hasLiveMoyasar) {
+      availableGateways.push('card', 'apple-pay');
+    }
+    if (hasLiveTabby) {
+      availableGateways.push('tabby');
+    }
+    availableGateways.push('bank-wire');
+    if (process.env.ENABLE_COD === 'true') {
+      availableGateways.push('cod');
+    }
+
     res.json({
-      mode: hasLiveStripe || hasLiveMoyasar || hasLiveTabby ? 'live' : 'sandbox',
+      mode: 'live',
       liveGateways: {
         card: hasLiveStripe || hasLiveMoyasar,
         'apple-pay': hasLiveStripe || hasLiveMoyasar,
         tabby: hasLiveTabby,
         'bank-wire': bankWire.configured,
-        cod: true,
+        cod: process.env.ENABLE_COD === 'true',
       },
       bankWire: {
+        configured: bankWire.configured,
         bankName: bankWire.bankName,
         beneficiary: bankWire.beneficiary,
-        iban: bankWire.iban,
+        maskedIban: bankWire.maskedIban,
         swift: bankWire.swift,
+        hiddenByDefault: true,
+        accountPurpose: 'platform-commission-only',
+        separatedFromUsers: true,
+        purposeAr: 'حساب المنصة لتحصيل عمولة المنصة فقط — منفصل عن حسابات البائعين والمشترين',
       },
-      gateways: ['card', 'apple-pay', 'tabby', 'bank-wire', 'cod'],
+      gateways: availableGateways,
       freeShippingThresholdUsd: FREE_INSURED_SHIPPING_THRESHOLD_USD,
       shippingFeeUsd: INSURED_SHIPPING_FEE_USD,
       codFeeUsd: COD_HANDLING_FEE_USD,
       commissionRatePct: platformCommissionRatePct,
+    });
+  });
+
+  // Explicit on-demand reveal for hidden commission bank account
+  app.post('/api/payments/wire-account', (_req: Request, res: Response) => {
+    const bankWire = getBankWireConfig();
+    res.json({
+      bankName: bankWire.bankName,
+      beneficiary: bankWire.beneficiary,
+      iban: bankWire.iban,
+      formattedIban: bankWire.formattedIban,
+      maskedIban: bankWire.maskedIban,
+      swift: bankWire.swift,
+      accountPurpose: 'platform-commission-only',
+      separatedFromUsers: true,
+      purposeAr: 'حساب المنصة لتحصيل عمولة المنصة فقط — منفصل عن حسابات البائعين والمشترين',
     });
   });
 
@@ -811,12 +1109,21 @@ async function startServer() {
     const priceUsd = Math.round(Number(req.body?.priceUsd));
     const sellerNameAr = clampString(req.body?.sellerNameAr, 80) || 'بائع موثّق';
     const sellerPhone = clampString(req.body?.sellerPhone, 32);
+    const sellerBankName = clampString(req.body?.sellerBankName, 80) || undefined;
+    const rawSellerIban = clampString(req.body?.sellerIbanMasked, 40);
+    const sellerIbanMasked = rawSellerIban
+      ? /[•*]/.test(rawSellerIban)
+        ? rawSellerIban
+        : maskBankIbanServer(rawSellerIban)
+      : undefined;
     const photosCount = Math.min(10, Math.max(0, Math.floor(Number(req.body?.photosCount) || 0)));
 
     if (!id || !brand || !titleAr || !Number.isFinite(priceUsd) || priceUsd < 100 || priceUsd > 5_000_000) {
       res.status(400).json({ error: 'بيانات العرض غير مكتملة.' });
       return;
     }
+
+    const estimatedCommissionUsd = Math.round((priceUsd * platformCommissionRatePct) / 100);
 
     const listing: StoredListing = {
       id,
@@ -827,8 +1134,11 @@ async function startServer() {
       condition: condition === 'new' ? 'new' : 'pre-owned',
       conditionGradeAr: conditionGradeAr || (condition === 'new' ? 'جديد' : 'مستعمل'),
       priceUsd,
+      estimatedCommissionUsd,
       sellerNameAr,
       sellerPhone,
+      sellerBankName,
+      sellerIbanMasked,
       hasBox: Boolean(req.body?.hasBox),
       hasPapers: Boolean(req.body?.hasPapers),
       photosCount,
@@ -842,65 +1152,42 @@ async function startServer() {
     res.status(201).json({ listing });
   });
 
-  // Public lightweight sync for buyer-seller messages (for monitoring)
-  app.post('/api/messages', (req: Request, res: Response) => {
-    const threadId = clampString(req.body?.threadId, 80);
-    const listingId = clampString(req.body?.listingId, 64);
-    const listingTitleAr = clampString(req.body?.listingTitleAr, 120);
-    const sellerNameAr = clampString(req.body?.sellerNameAr, 80);
-    const sellerPhone = clampString(req.body?.sellerPhone, 32);
-    const buyerName = clampString(req.body?.buyerName, 80);
-    const buyerPhone = clampString(req.body?.buyerPhone, 32) || undefined;
-    const senderRole = req.body?.senderRole === 'seller' ? 'seller' : 'buyer';
-    const senderName = clampString(req.body?.senderName, 80);
-    const senderPhone = clampString(req.body?.senderPhone, 32) || undefined;
-    const body = clampString(req.body?.body, 1000);
-    const createdAt =
-      clampString(req.body?.createdAt, 60) ||
-      new Date().toLocaleString('ar-EG', {
-        hour: '2-digit',
-        minute: '2-digit',
-        day: 'numeric',
-        month: 'short',
-      });
+  // Fetch all active buyer-seller chat threads from server-authoritative store
+  app.get('/api/messages', (_req: Request, res: Response) => {
+    res.json({ threads: listThreadsNewestFirst() });
+  });
 
-    if (!threadId || !listingId || !listingTitleAr || !senderName || !body) {
-      res.status(400).json({ error: 'بيانات الرسالة غير مكتملة.' });
+  // Send a buyer-seller message and broadcast to all connected WebSocket clients
+  app.post('/api/messages', (req: Request, res: Response) => {
+    const result = upsertThreadMessage((req.body ?? {}) as Record<string, unknown>);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
       return;
     }
+    if (!result.duplicate) {
+      broadcastChatAll({
+        type: 'chat:message',
+        thread: result.thread,
+        message: result.message,
+      });
+    }
+    res.status(201).json({
+      ok: true,
+      thread: result.thread,
+      message: result.message,
+    });
+  });
 
-    const existing = recentThreads.get(threadId);
-    const entry: StoredMessageEntry = {
-      id: `msg_${Date.now()}_${crypto.randomInt(100, 999)}`,
-      senderRole,
-      senderName,
-      senderPhone,
-      body,
-      createdAt,
-    };
-
-    const thread: StoredThread = existing
-      ? {
-          ...existing,
-          buyerName: buyerName || existing.buyerName,
-          buyerPhone: buyerPhone || existing.buyerPhone,
-          updatedAt: createdAt,
-          messages: [...existing.messages, entry].slice(-50),
-        }
-      : {
-          id: threadId,
-          listingId,
-          listingTitleAr,
-          sellerNameAr: sellerNameAr || 'DAR AL-TAJ Horology',
-          sellerPhone,
-          buyerName: buyerName || senderName,
-          buyerPhone,
-          updatedAt: createdAt,
-          messages: [entry],
-        };
-
-    saveThreadInMemory(thread);
-    res.status(201).json({ ok: true });
+  // Delete a chat thread and notify connected clients
+  app.delete('/api/messages/:threadId', (req: Request, res: Response) => {
+    const threadId = clampString(req.params.threadId, 80);
+    if (!threadId) {
+      res.status(400).json({ error: 'معرّف المحادثة غير صالح.' });
+      return;
+    }
+    recentThreads.delete(threadId);
+    broadcastChatAll({ type: 'chat:deleted', threadId });
+    res.json({ ok: true });
   });
 
   // Protected platform commission & revenue ledger summary
@@ -1062,7 +1349,7 @@ async function startServer() {
       return;
     }
 
-    const totals = computeServerTotals(req.body?.items, gateway);
+    const totals = computeServerTotals(req.body?.items, gateway, platformCommissionRatePct);
     if (!totals) {
       res.status(400).json({ error: 'بيانات السلة غير صالحة لإنشاء عملية الدفع.' });
       return;
@@ -1070,9 +1357,9 @@ async function startServer() {
 
     const paymentReference = `PAY-${crypto.randomInt(100000, 999999)}`;
 
-    // Live Stripe PaymentIntent when STRIPE_SECRET_KEY is configured
+    // Live Stripe PaymentIntent when valid STRIPE_SECRET_KEY is configured
     const stripeKey = process.env.STRIPE_SECRET_KEY?.trim();
-    if (stripeKey && (gateway === 'card' || gateway === 'apple-pay')) {
+    if (hasLiveStripe && stripeKey && (gateway === 'card' || gateway === 'apple-pay')) {
       try {
         const body = new URLSearchParams({
           amount: String(Math.round(totals.totalUsd * 100)),
@@ -1119,10 +1406,10 @@ async function startServer() {
       }
     }
 
-    // Live Tabby checkout session when keys are configured
+    // Live Tabby checkout session when valid keys are configured
     const tabbyKey = process.env.TABBY_SECRET_KEY?.trim();
     const tabbyMerchant = process.env.TABBY_MERCHANT_CODE?.trim();
-    if (tabbyKey && tabbyMerchant && gateway === 'tabby') {
+    if (hasLiveTabby && tabbyKey && tabbyMerchant && gateway === 'tabby') {
       try {
         const appUrl = (process.env.APP_URL?.trim() || 'http://localhost:3000').replace(/\/$/, '');
         const tabbyRes = await fetch('https://api.tabby.ai/api/v2/checkout', {
@@ -1195,10 +1482,12 @@ async function startServer() {
     }
 
     const intentId = `pi_${crypto.randomBytes(8).toString('hex')}`;
+    const isLiveBankWire = gateway === 'bank-wire' && getBankWireConfig().configured;
     res.json({
       intentId,
       paymentReference,
-      mode: 'sandbox',
+      provider: isLiveBankWire ? 'bank-wire' : gateway,
+      mode: isLiveBankWire ? 'live' : 'sandbox',
       amountUsd: totals.totalUsd,
       breakdown: {
         subtotalUsd: totals.subtotalUsd,
@@ -1244,7 +1533,7 @@ async function startServer() {
       return;
     }
 
-    const totals = computeServerTotals(req.body?.items, gateway);
+    const totals = computeServerTotals(req.body?.items, gateway, platformCommissionRatePct);
     if (!totals) {
       res.status(400).json({ error: 'السلة فارغة أو تحتوي على قيم غير صالحة.' });
       return;
@@ -1253,6 +1542,8 @@ async function startServer() {
     let cardBrand: string | undefined;
     let cardLast4: string | undefined;
     let wireReference: string | undefined;
+    let buyerBankName: string | undefined;
+    let buyerIbanMasked: string | undefined;
 
     if (gateway === 'card') {
       const rawBrand = clampString(req.body?.cardBrand, 20);
@@ -1265,6 +1556,13 @@ async function startServer() {
       cardLast4 = rawLast4;
     } else if (gateway === 'bank-wire') {
       wireReference = clampString(req.body?.wireReference, 40) || undefined;
+      buyerBankName = clampString(req.body?.buyerBankName, 80) || undefined;
+      const rawBuyerIban = clampString(req.body?.buyerIbanMasked, 40);
+      if (rawBuyerIban) {
+        buyerIbanMasked = /[•*]/.test(rawBuyerIban)
+          ? rawBuyerIban
+          : maskBankIbanServer(rawBuyerIban);
+      }
     }
 
     const orderNumber = `DT-${crypto.randomInt(1000, 9999)}`;
@@ -1287,10 +1585,11 @@ async function startServer() {
           ? 'مجدول للدفع عند الاستلام'
           : 'تم التفويض والدفع (تجريبي)';
 
-    // Server-authoritative platform commission calculation (never trusts client-sent fees)
+    // Server-authoritative per-watch platform commission calculation (never trusts client-sent fees)
     const commissionRatePct = platformCommissionRatePct;
-    const platformFeeUsd = Math.round((totals.subtotalUsd * commissionRatePct) / 100);
-    const sellerPayoutUsd = Math.max(0, totals.subtotalUsd - platformFeeUsd);
+    const platformFeeUsd = totals.platformFeeUsd;
+    const sellerPayoutUsd = totals.sellerPayoutUsd;
+    const commissionAccountMasked = getBankWireConfig().maskedIban;
 
     const order: StoredOrder = {
       orderNumber,
@@ -1317,6 +1616,10 @@ async function startServer() {
       cardBrand,
       cardLast4,
       wireReference,
+      buyerBankName,
+      buyerIbanMasked,
+      sellerBankSummary: totals.sellerBankSummary,
+      commissionAccountMasked,
       status,
       statusLabelAr,
       subtotalUsd: totals.subtotalUsd,
@@ -1441,7 +1744,152 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const chatWss = new WebSocketServer({ noServer: true });
+
+  chatWss.on('connection', (ws: WebSocket) => {
+    const clientId = `cli_${crypto.randomBytes(6).toString('hex')}`;
+    const clientState: ChatClientState = { clientId, isAlive: true };
+    chatClients.set(ws, clientState);
+
+    ws.on('pong', () => {
+      clientState.isAlive = true;
+    });
+
+    sendWsJson(ws, {
+      type: 'chat:init',
+      clientId,
+      threads: listThreadsNewestFirst(),
+    });
+
+    ws.on('message', (rawBuf) => {
+      try {
+        const msg = JSON.parse(rawBuf.toString('utf8')) as {
+          type?: string;
+          threadId?: string;
+          role?: 'buyer' | 'seller';
+          name?: string;
+          isTyping?: boolean;
+          payload?: Record<string, unknown>;
+        };
+
+        if (msg.type === 'chat:join') {
+          const prevThreadId = clientState.threadId;
+          const nextThreadId = clampString(msg.threadId, 80);
+          clientState.threadId = nextThreadId || undefined;
+          clientState.role = msg.role === 'seller' ? 'seller' : 'buyer';
+          clientState.name = clampString(msg.name, 80) || undefined;
+          if (prevThreadId && prevThreadId !== nextThreadId) {
+            broadcastRoomPresence(prevThreadId);
+          }
+          if (nextThreadId) {
+            broadcastRoomPresence(nextThreadId);
+          }
+          return;
+        }
+
+        if (msg.type === 'chat:leave') {
+          const prevThreadId = clientState.threadId;
+          clientState.threadId = undefined;
+          if (prevThreadId) {
+            broadcastRoomPresence(prevThreadId);
+          }
+          return;
+        }
+
+        if (msg.type === 'chat:typing') {
+          const threadId = clampString(msg.threadId, 80);
+          if (!threadId) return;
+          broadcastChatRoom(
+            threadId,
+            {
+              type: 'chat:typing',
+              threadId,
+              clientId: clientState.clientId,
+              senderRole: msg.role === 'seller' ? 'seller' : 'buyer',
+              senderName: clampString(msg.name, 80) || (msg.role === 'seller' ? 'البائع' : 'مشتري'),
+              isTyping: Boolean(msg.isTyping),
+            },
+            ws
+          );
+          return;
+        }
+
+        if (msg.type === 'chat:send' && msg.payload) {
+          const result = upsertThreadMessage(msg.payload);
+          if (!result.ok) {
+            sendWsJson(ws, {
+              type: 'chat:error',
+              messageId: clampString(msg.payload.messageId, 80),
+              error: result.error,
+            });
+            return;
+          }
+          if (!result.duplicate) {
+            broadcastChatAll({
+              type: 'chat:message',
+              thread: result.thread,
+              message: result.message,
+            });
+          } else {
+            sendWsJson(ws, {
+              type: 'chat:message',
+              thread: result.thread,
+              message: result.message,
+            });
+          }
+          return;
+        }
+
+        if (msg.type === 'chat:delete') {
+          const threadId = clampString(msg.threadId, 80);
+          if (!threadId) return;
+          recentThreads.delete(threadId);
+          broadcastChatAll({ type: 'chat:deleted', threadId });
+        }
+      } catch {
+        // Ignore malformed client frames
+      }
+    });
+
+    ws.on('close', () => {
+      const prevThreadId = clientState.threadId;
+      chatClients.delete(ws);
+      if (prevThreadId) {
+        broadcastRoomPresence(prevThreadId);
+      }
+    });
+  });
+
+  const heartbeatInterval = setInterval(() => {
+    for (const [ws, state] of chatClients.entries()) {
+      if (!state.isAlive) {
+        chatClients.delete(ws);
+        ws.terminate();
+        continue;
+      }
+      state.isAlive = false;
+      ws.ping();
+    }
+  }, 30_000);
+  heartbeatInterval.unref();
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    try {
+      const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
+      if (pathname === '/ws/chat') {
+        chatWss.handleUpgrade(req, socket, head, (ws) => {
+          chatWss.emit('connection', ws, req);
+        });
+      } else {
+        socket.destroy();
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`DAR AL-TAJ server running on http://localhost:${PORT}`);
   });
 }

@@ -1,0 +1,413 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'wweeee122234@gmail.com'
+      );
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalNumberRange(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'isVerifiedSeller', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'city', 'pledgeNumber',
+          'pledgeCommissionRatePct', 'isVerifiedSeller', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
+        && isValidOptionalString(data, 'city', 60)
+        && isValidOptionalString(data, 'pledgeNumber', 32)
+        && isValidOptionalNumberRange(data, 'pledgeCommissionRatePct', 0, 25)
+        && data.isVerifiedSeller is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['ownerId', 'email', 'phone', 'idType', 'maskedId', 'pledgeAccepted', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'email', 'phone', 'idType', 'maskedId',
+          'pledgeAccepted', 'pledgeSignedAt', 'bankName', 'bankAccountHolder',
+          'maskedIban', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24
+        && data.idType in ['saudi-national', 'saudi-iqama', 'gcc-id', 'passport']
+        && data.maskedId is string && data.maskedId.size() >= 4 && data.maskedId.size() <= 32
+        && data.pledgeAccepted is bool
+        && isValidOptionalString(data, 'pledgeSignedAt', 40)
+        && isValidOptionalString(data, 'bankName', 80)
+        && isValidOptionalString(data, 'bankAccountHolder', 100)
+        && isValidOptionalString(data, 'maskedIban', 40)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll(['ownerId', 'wishlistIds', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'wishlistIds', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.wishlistIds is list && data.wishlistIds.size() <= 100
+        && (data.wishlistIds.size() == 0 || (data.wishlistIds[0] is string && data.wishlistIds[0].size() <= 128))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserChatThread(data, userId, threadId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'listingId', 'listingTitleAr', 'listingBrand',
+          'sellerNameAr', 'buyerName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'listingId', 'listingTitleAr', 'listingBrand',
+          'listingReference', 'listingImageUrl', 'sellerNameAr', 'sellerPhone',
+          'buyerName', 'buyerPhone', 'updatedAtLabel', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidId(data.id)
+        && data.id == threadId
+        && data.listingId is string && data.listingId.size() >= 1 && data.listingId.size() <= 128
+        && data.listingTitleAr is string && data.listingTitleAr.size() >= 1 && data.listingTitleAr.size() <= 120
+        && data.listingBrand is string && data.listingBrand.size() >= 1 && data.listingBrand.size() <= 60
+        && isValidOptionalString(data, 'listingReference', 60)
+        && isValidOptionalString(data, 'listingImageUrl', 512)
+        && data.sellerNameAr is string && data.sellerNameAr.size() >= 1 && data.sellerNameAr.size() <= 100
+        && isValidOptionalString(data, 'sellerPhone', 32)
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 100
+        && isValidOptionalString(data, 'buyerPhone', 32)
+        && isValidOptionalString(data, 'updatedAtLabel', 60)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserChatMessage(data, userId, threadId, messageId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'threadId', 'senderRole', 'senderName', 'body', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'threadId', 'senderRole', 'senderName',
+          'senderPhone', 'body', 'createdAtLabel', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidId(data.id)
+        && data.id == messageId
+        && isValidId(data.threadId)
+        && data.threadId == threadId
+        && data.senderRole in ['buyer', 'seller']
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && isValidOptionalString(data, 'senderPhone', 32)
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
+        && isValidOptionalString(data, 'createdAtLabel', 60)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWatchListingDoc(data, listingId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'brand', 'titleAr', 'year', 'condition',
+          'conditionGrade', 'conditionGradeAr', 'priceUsd', 'hasBox',
+          'hasPapers', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'brand', 'titleAr', 'reference', 'year', 'condition',
+          'conditionGrade', 'conditionGradeAr', 'priceUsd', 'imageUrl', 'imageUrls',
+          'hasBox', 'hasPapers', 'caseMaterialAr', 'sizeMm', 'movementAr',
+          'descriptionAr', 'sellerNameAr', 'sellerBankName', 'sellerIbanMasked',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == listingId
+        && isValidId(data.ownerId)
+        && data.brand is string && data.brand.size() >= 2 && data.brand.size() <= 60
+        && data.titleAr is string && data.titleAr.size() >= 2 && data.titleAr.size() <= 120
+        && isValidOptionalString(data, 'reference', 60)
+        && data.year is int && data.year >= 1950 && data.year <= 2030
+        && data.condition in ['new', 'pre-owned']
+        && data.conditionGrade in ['new', 'excellent', 'very-good', 'good', 'fair', 'poor']
+        && data.conditionGradeAr is string && data.conditionGradeAr.size() >= 2 && data.conditionGradeAr.size() <= 40
+        && data.priceUsd is number && data.priceUsd > 0 && data.priceUsd <= 10000000
+        && isValidOptionalString(data, 'imageUrl', 512)
+        && (!( 'imageUrls' in data ) || (
+          data.imageUrls is list && data.imageUrls.size() <= 10
+          && (data.imageUrls.size() == 0 || (data.imageUrls[0] is string && data.imageUrls[0].size() <= 512))
+        ))
+        && data.hasBox is bool
+        && data.hasPapers is bool
+        && isValidOptionalString(data, 'caseMaterialAr', 80)
+        && isValidOptionalNumberRange(data, 'sizeMm', 10, 70)
+        && isValidOptionalString(data, 'movementAr', 80)
+        && isValidOptionalString(data, 'descriptionAr', 1200)
+        && isValidOptionalString(data, 'sellerNameAr', 100)
+        && isValidOptionalString(data, 'sellerBankName', 80)
+        && isValidOptionalString(data, 'sellerIbanMasked', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderDoc(data) {
+      return data.keys().hasAll([
+          'ownerId', 'orderNumber', 'paymentReference', 'customerName',
+          'email', 'phone', 'city', 'paymentMethod', 'paymentMode',
+          'status', 'subtotalUsd', 'totalUsd', 'itemsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'orderNumber', 'paymentReference', 'createdAtLabel',
+          'customerName', 'email', 'phone', 'city', 'paymentMethod',
+          'paymentLabelAr', 'paymentMode', 'status', 'statusLabelAr',
+          'subtotalUsd', 'shippingUsd', 'gatewayFeeUsd', 'commissionRatePct',
+          'platformFeeUsd', 'sellerPayoutUsd', 'totalUsd', 'itemsCount',
+          'itemsSummary', 'buyerBankName', 'buyerIbanMasked', 'sellerBankSummary',
+          'commissionAccountMasked', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 24
+        && data.paymentReference is string && data.paymentReference.size() >= 4 && data.paymentReference.size() <= 32
+        && isValidOptionalString(data, 'createdAtLabel', 60)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.paymentMethod in ['card', 'apple-pay', 'tabby', 'bank-wire', 'cod']
+        && isValidOptionalString(data, 'paymentLabelAr', 60)
+        && data.paymentMode in ['sandbox', 'live']
+        && data.status in ['paid-sandbox', 'pending-wire', 'pending-cod', 'authenticated', 'shipped', 'completed', 'cancelled']
+        && isValidOptionalString(data, 'statusLabelAr', 80)
+        && data.subtotalUsd is number && data.subtotalUsd >= 0 && data.subtotalUsd <= 10000000
+        && isValidOptionalNumberRange(data, 'shippingUsd', 0, 10000)
+        && isValidOptionalNumberRange(data, 'gatewayFeeUsd', 0, 10000)
+        && isValidOptionalNumberRange(data, 'commissionRatePct', 0, 25)
+        && isValidOptionalNumberRange(data, 'platformFeeUsd', 0, 10000000)
+        && isValidOptionalNumberRange(data, 'sellerPayoutUsd', 0, 10000000)
+        && data.totalUsd is number && data.totalUsd >= 0 && data.totalUsd <= 10000000
+        && data.itemsCount is int && data.itemsCount >= 1 && data.itemsCount <= 50
+        && (!( 'itemsSummary' in data ) || (
+          data.itemsSummary is list && data.itemsSummary.size() <= 20
+          && (data.itemsSummary.size() == 0 || (data.itemsSummary[0] is string && data.itemsSummary[0].size() <= 160))
+        ))
+        && isValidOptionalString(data, 'buyerBankName', 80)
+        && isValidOptionalString(data, 'buyerIbanMasked', 40)
+        && isValidOptionalString(data, 'sellerBankSummary', 160)
+        && isValidOptionalString(data, 'commissionAccountMasked', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'city', 'pledgeNumber',
+              'pledgeCommissionRatePct', 'isVerifiedSeller', 'updatedAt'
+            ])
+          )
+        )
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+
+      match /private/info {
+        allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && (
+            isAdmin() ||
+            (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'email', 'phone', 'idType', 'maskedId',
+                'pledgeAccepted', 'pledgeSignedAt', 'bankName',
+                'bankAccountHolder', 'maskedIban', 'updatedAt'
+              ])
+            )
+          )
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /preferences/store {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isOwner(userId)
+          && isValidUserPreferences(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isOwner(userId)
+          && isValidUserPreferences(incoming(), userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['wishlistIds', 'updatedAt'])
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /chatThreads/{threadId} {
+        allow get: if isValidId(userId) && isValidId(threadId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(threadId)
+          && isOwner(userId)
+          && isValidUserChatThread(incoming(), userId, threadId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(threadId)
+          && isOwner(userId)
+          && isValidUserChatThread(incoming(), userId, threadId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'buyerName', 'buyerPhone', 'updatedAtLabel', 'updatedAt'
+          ])
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().listingId == existing().listingId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(threadId) && isOwner(userId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(threadId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && isValidUserChatMessage(incoming(), userId, threadId, messageId)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/chatThreads/$(threadId));
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId);
+        }
+      }
+    }
+
+    match /listings/{listingId} {
+      allow get: if isValidId(listingId);
+      allow list: if existing().condition in ['new', 'pre-owned'];
+      allow create: if isValidId(listingId)
+        && isVerifiedUser()
+        && isValidWatchListingDoc(incoming(), listingId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(listingId)
+        && isVerifiedUser()
+        && isValidWatchListingDoc(incoming(), listingId)
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'brand', 'titleAr', 'reference', 'year', 'condition',
+              'conditionGrade', 'conditionGradeAr', 'priceUsd', 'imageUrl',
+              'imageUrls', 'hasBox', 'hasPapers', 'caseMaterialAr',
+              'sizeMm', 'movementAr', 'descriptionAr', 'sellerNameAr',
+              'sellerBankName', 'sellerIbanMasked', 'updatedAt'
+            ])
+          )
+        )
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(listingId)
+        && isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId)
+        && isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(orderId)
+        && isVerifiedUser()
+        && isValidOrderDoc(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId)
+        && isVerifiedUser()
+        && isValidOrderDoc(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && !(existing().status in ['completed', 'cancelled'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'statusLabelAr', 'updatedAt'])
+            && incoming().status == 'cancelled'
+          )
+        )
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

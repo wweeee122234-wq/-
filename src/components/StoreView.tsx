@@ -7,6 +7,8 @@ import {
   CreditCard,
   Heart,
   Images,
+  MessageCircle,
+  MessageSquare,
 } from 'lucide-react';
 import { STORE_BRANDS } from '../data/marketplaceCatalog';
 import {
@@ -16,29 +18,38 @@ import {
   WatchListing,
 } from '../types/marketplace';
 import {
+  buildWhatsAppInquiryUrl,
+  calculateSellerCommission,
+  DEFAULT_PLATFORM_COMMISSION_PCT,
   filterAndSortListings,
   formatUsdPrice,
   getConditionGradeMeta,
+  getListingContactPhone,
   getListingImages,
+  getListingSellerLabel,
   SortOption,
   WATCH_CONDITION_GRADES,
 } from '../utils/marketplaceLogic';
 
 interface StoreViewProps {
   listings: WatchListing[];
+  commissionRatePct?: number;
   wishlistIds: string[];
   onToggleWishlist: (id: string) => void;
   onSelectListing: (listing: WatchListing) => void;
   onAddToCart: (listing: WatchListing) => void;
+  onStartChat: (listing: WatchListing) => void;
   onNavigate: (section: AppSectionId) => void;
 }
 
 export function StoreView({
   listings,
+  commissionRatePct = DEFAULT_PLATFORM_COMMISSION_PCT,
   wishlistIds,
   onToggleWishlist,
   onSelectListing,
   onAddToCart,
+  onStartChat,
   onNavigate,
 }: StoreViewProps) {
   const [condition, setCondition] = useState<'all' | WatchConditionId>('all');
@@ -72,8 +83,7 @@ export function StoreView({
               متجر الساعات الفاخرة الجديدة والمستعملة
             </h1>
             <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#b2aa9c] md:text-base">
-              بيع وشراء جميع الماركات السويسرية العالمية مباشرة بين حسابات موثّقة بالهوية والتعهد
-              وبوابات دفع متعددة، بعمولة منصة 2.5% لكل عملية بيع.
+              بيع وشراء جميع الماركات السويسرية العالمية مباشرة.
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -126,7 +136,7 @@ export function StoreView({
             <div>
               <h2 className="text-sm font-semibold text-[#f3efe6]">حسابات بائعين موثّقة</h2>
               <p className="mt-0.5 text-xs text-[#9b9588]">
-                التوثيق برقم الهوية والتعهد بدفع عمولة المنصة 2.5% لكل عملية بيع مباشرة.
+                تُحوَّل صافي قيمة الساعة لحساب البائع، وتُحسب عمولة المنصة ({commissionRatePct}%) لحساب دار التاج فقط.
               </p>
             </div>
           </div>
@@ -135,16 +145,16 @@ export function StoreView({
             <div>
               <h2 className="text-sm font-semibold text-[#f3efe6]">بيع وشراء واستبدال مباشر</h2>
               <p className="mt-0.5 text-xs text-[#9b9588]">
-                اعرض ساعتك مع تقييم فوري للسعر السوقي العادل حسب الموديل والحالة والأوراق.
+                اعرض ساعتك مع احتساب تلقائي لعمولة المنصة وصافي مستحقات حسابك البنكي قبل النشر.
               </p>
             </div>
           </div>
           <div className="flex items-start gap-3">
             <CreditCard className="mt-0.5 h-5 w-5 shrink-0 text-[#c9a96e]" />
             <div>
-              <h2 className="text-sm font-semibold text-[#f3efe6]">بوابات دفع آمنة ومتعددة</h2>
+              <h2 className="text-sm font-semibold text-[#f3efe6]">فصل الحساب البنكي للتحويل</h2>
               <p className="mt-0.5 text-xs text-[#9b9588]">
-                مدى، فيزا، ماستركارد، Apple Pay، تقسيط 4 دفعات، تحويل بنكي أو دفع عند الاستلام.
+                حساب المنصة البنكي مخصّص لتحصيل العمولة فقط ومنفصل كلياً عن حسابات البائعين والمشترين.
               </p>
             </div>
           </div>
@@ -305,6 +315,9 @@ export function StoreView({
               const isFav = wishlistIds.includes(item.id);
               const gradeMeta = getConditionGradeMeta(item.conditionGrade, item.condition);
               const photos = getListingImages(item);
+              const contactPhone = getListingContactPhone(item);
+              const sellerLabel = getListingSellerLabel(item);
+              const comm = calculateSellerCommission(item.priceUsd, commissionRatePct);
               return (
                 <article
                   key={item.id}
@@ -375,20 +388,69 @@ export function StoreView({
                       <p className="mt-1 text-xs text-[#9b9588]">
                         {item.sizeMm} مم · {item.hasPapers ? 'بالأوراق الأصلية' : 'بدون أوراق'}
                       </p>
+                      <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-[#a8a091]">
+                        <span className="truncate">
+                          {sellerLabel}
+                          {item.sellerBankName ? ` · ${item.sellerBankName}` : ''}
+                        </span>
+                        <span dir="ltr" className="shrink-0 font-mono-num text-[#c9a96e]">
+                          {contactPhone}
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between border-t border-white/8 pt-3">
-                      <span dir="ltr" className="font-mono-num text-base font-semibold text-[#e4c890]">
-                        {formatUsdPrice(item.priceUsd)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onAddToCart(item)}
-                        className="flex items-center gap-1.5 whitespace-nowrap cursor-pointer rounded-md border border-[#c9a96e]/40 bg-[#c9a96e]/10 px-3 py-1.5 text-xs font-medium text-[#eed8ab] transition-colors hover:bg-[#c9a96e] hover:text-[#111216]"
-                      >
-                        <ShoppingBag className="h-3.5 w-3.5" />
-                        <span>أضف للسلة</span>
-                      </button>
+                    <div className="mt-3.5 space-y-2 border-t border-white/8 pt-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span dir="ltr" className="font-mono-num text-base font-semibold text-[#e4c890]">
+                          {formatUsdPrice(item.priceUsd)}
+                        </span>
+                        <span dir="ltr" className="font-mono-num text-[11px] text-[#8f887b]">
+                          Ref. {item.reference}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#9b9588]">
+                        <span>
+                          عمولة المنصة (<span dir="ltr" className="font-mono-num">{comm.commissionRatePct}%</span>):{' '}
+                          <span dir="ltr" className="font-mono-num text-[#c9a96e]">
+                            {formatUsdPrice(comm.platformFeeUsd)}
+                          </span>
+                        </span>
+                        <span>
+                          للبائع:{' '}
+                          <span dir="ltr" className="font-mono-num text-[#d6cdbc]">
+                            {formatUsdPrice(comm.sellerPayoutUsd)}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onStartChat(item)}
+                          aria-label={`دردشة مباشرة حول ${item.titleAr}`}
+                          className="flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md border border-white/15 bg-white/[0.03] px-2 py-1.5 text-[11px] font-medium text-[#f3efe6] transition-colors hover:border-[#c9a96e]/50 hover:text-[#eed8ab]"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5 text-[#c9a96e]" />
+                          <span>دردشة</span>
+                        </button>
+                        <a
+                          href={buildWhatsAppInquiryUrl(contactPhone, item.titleAr, item.reference)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`تواصل واتساب مع صاحب ساعة ${item.titleAr} على ${contactPhone}`}
+                          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1.5 text-[11px] font-medium text-emerald-300 transition-colors hover:bg-emerald-500/20"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          <span>واتساب</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => onAddToCart(item)}
+                          className="flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer rounded-md border border-[#c9a96e]/40 bg-[#c9a96e]/10 px-2 py-1.5 text-[11px] font-medium text-[#eed8ab] transition-colors hover:bg-[#c9a96e] hover:text-[#111216]"
+                        >
+                          <ShoppingBag className="h-3.5 w-3.5" />
+                          <span>أضف للسلة</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </article>

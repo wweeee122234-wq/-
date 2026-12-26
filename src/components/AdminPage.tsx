@@ -7,7 +7,10 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileSignature,
+  Landmark,
   Lock,
   LogOut,
   MessageSquare,
@@ -35,8 +38,11 @@ interface AdminListingItem {
   condition: string;
   conditionGradeAr: string;
   priceUsd: number;
+  estimatedCommissionUsd?: number;
   sellerNameAr: string;
   sellerPhone: string;
+  sellerBankName?: string;
+  sellerIbanMasked?: string;
   hasBox: boolean;
   hasPapers: boolean;
   photosCount: number;
@@ -100,6 +106,8 @@ interface AdminOverviewData {
     bankName: string;
     beneficiary: string;
     iban: string;
+    formattedIban?: string;
+    maskedIban?: string;
     swift: string;
   };
 }
@@ -152,6 +160,8 @@ export function AdminPage({
   const [feedbackMsg, setFeedbackMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedWebhook, setCopiedWebhook] = useState<string | null>(null);
+  const [commissionIbanVisible, setCommissionIbanVisible] = useState(false);
+  const [copiedCommissionIban, setCopiedCommissionIban] = useState(false);
 
   const flashFeedback = useCallback((msg: string) => {
     setFeedbackMsg(msg);
@@ -555,13 +565,13 @@ export function AdminPage({
             </div>
           </div>
           <div className="rounded-lg border border-[#c9a96e]/35 bg-[#c9a96e]/10 p-4">
-            <div className="text-[11px] text-[#e4c890]">أرباح المنصة</div>
+            <div className="text-[11px] text-[#e4c890]">أرباح المنصة (حساب العمولة)</div>
             <div dir="ltr" className="mt-1.5 text-right font-mono-num text-lg font-semibold text-[#f5ecd9]">
               {formatUsdPrice(totals.totalCommissionUsd)}
             </div>
           </div>
           <div className="rounded-lg border border-white/10 bg-[#13151b] p-4">
-            <div className="text-[11px] text-[#9b9588]">مستحقات البائعين</div>
+            <div className="text-[11px] text-[#9b9588]">مستحقات البائعين (حسابات البائعين)</div>
             <div dir="ltr" className="mt-1.5 text-right font-mono-num text-lg font-semibold text-[#d6cdbc]">
               {formatUsdPrice(totals.totalSellerPayoutUsd)}
             </div>
@@ -662,14 +672,15 @@ export function AdminPage({
                 </div>
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#13151b]">
-                  <table className="w-full min-w-[900px] text-right text-xs">
+                  <table className="w-full min-w-[980px] text-right text-xs">
                     <thead className="border-b border-white/10 bg-white/[0.03] text-[#9b9588]">
                       <tr>
                         <th className="px-4 py-3 font-medium">الطلب</th>
                         <th className="px-4 py-3 font-medium">المشتري</th>
                         <th className="px-4 py-3 font-medium">القطع</th>
                         <th className="px-4 py-3 font-medium">الإجمالي</th>
-                        <th className="px-4 py-3 font-medium text-[#e4c890]">العمولة</th>
+                        <th className="px-4 py-3 font-medium text-[#e4c890]">عمولة المنصة</th>
+                        <th className="px-4 py-3 font-medium text-emerald-300">حساب البائع / الصافي</th>
                         <th className="px-4 py-3 font-medium">الدفع</th>
                         <th className="px-4 py-3 font-medium">الحالة</th>
                       </tr>
@@ -689,6 +700,11 @@ export function AdminPage({
                               {order.phone}
                             </div>
                             <div className="text-[10px] text-[#8f887b]">{order.city}</div>
+                            {(order.buyerBankName || order.buyerIbanMasked) && (
+                              <div dir="ltr" className="mt-0.5 text-right font-mono-num text-[10px] text-[#c9a96e]">
+                                {[order.buyerBankName, order.buyerIbanMasked].filter(Boolean).join(' · ')}
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             <ul className="space-y-0.5 text-[11px]">
@@ -702,8 +718,23 @@ export function AdminPage({
                           <td dir="ltr" className="px-4 py-3 text-right font-mono-num font-medium text-[#f3efe6]">
                             {formatUsdPrice(order.totalUsd)}
                           </td>
-                          <td dir="ltr" className="px-4 py-3 text-right font-mono-num font-semibold text-[#e4c890]">
-                            {formatUsdPrice(order.platformFeeUsd)}
+                          <td className="px-4 py-3">
+                            <div dir="ltr" className="text-right font-mono-num font-semibold text-[#e4c890]">
+                              {formatUsdPrice(order.platformFeeUsd)}
+                            </div>
+                            <div dir="ltr" className="mt-0.5 text-right font-mono-num text-[10px] text-[#9b9588]">
+                              {order.commissionRatePct}% · {order.commissionAccountMasked || 'SA94 •••• 6208'}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div dir="ltr" className="text-right font-mono-num font-semibold text-emerald-300">
+                              {formatUsdPrice(order.sellerPayoutUsd)}
+                            </div>
+                            {order.sellerBankSummary && (
+                              <div className="mt-0.5 max-w-[180px] text-[10px] text-[#9b9588]">
+                                {order.sellerBankSummary}
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             <div>{order.paymentLabelAr}</div>
@@ -748,19 +779,26 @@ export function AdminPage({
                 </div>
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#13151b]">
-                  <table className="w-full min-w-[780px] text-right text-xs">
+                  <table className="w-full min-w-[880px] text-right text-xs">
                     <thead className="border-b border-white/10 bg-white/[0.03] text-[#9b9588]">
                       <tr>
                         <th className="px-4 py-3 font-medium">الساعة</th>
                         <th className="px-4 py-3 font-medium">الحالة</th>
                         <th className="px-4 py-3 font-medium">السعر</th>
-                        <th className="px-4 py-3 font-medium">البائع والتواصل</th>
+                        <th className="px-4 py-3 font-medium text-[#e4c890]">
+                          عمولة المنصة ({overview.commissionRatePct}%)
+                        </th>
+                        <th className="px-4 py-3 font-medium">البائع والحساب البنكي</th>
                         <th className="px-4 py-3 font-medium">الصور</th>
                         <th className="px-4 py-3 font-medium">إجراء</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/8 text-[#d6cdbc]">
-                      {overview.listings.map((item) => (
+                      {overview.listings.map((item) => {
+                        const estComm =
+                          item.estimatedCommissionUsd ??
+                          Math.round(item.priceUsd * ((overview.commissionRatePct ?? 2.5) / 100));
+                        return (
                         <tr key={item.id} className="hover:bg-white/[0.02]">
                           <td className="px-4 py-3">
                             <div className="font-medium text-[#f3efe6]">{item.titleAr}</div>
@@ -772,11 +810,19 @@ export function AdminPage({
                           <td dir="ltr" className="px-4 py-3 text-right font-mono-num text-[#e4c890]">
                             {formatUsdPrice(item.priceUsd)}
                           </td>
+                          <td dir="ltr" className="px-4 py-3 text-right font-mono-num font-semibold text-[#c9a96e]">
+                            {formatUsdPrice(estComm)}
+                          </td>
                           <td className="px-4 py-3">
                             <div className="text-[#f3efe6]">{item.sellerNameAr}</div>
                             <div dir="ltr" className="text-right font-mono-num text-[10px] text-[#a69f92]">
                               {item.sellerPhone}
                             </div>
+                            {(item.sellerBankName || item.sellerIbanMasked) && (
+                              <div dir="ltr" className="text-right font-mono-num text-[10px] text-emerald-300">
+                                {[item.sellerBankName, item.sellerIbanMasked].filter(Boolean).join(' · ')}
+                              </div>
+                            )}
                           </td>
                           <td dir="ltr" className="px-4 py-3 text-right font-mono-num">
                             {item.photosCount}
@@ -792,7 +838,8 @@ export function AdminPage({
                             </button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -961,6 +1008,75 @@ export function AdminPage({
                   {rateSaving ? 'جارٍ الحفظ...' : 'حفظ النسبة'}
                 </button>
               </form>
+
+              {overview?.bankWire && (
+                <div className="mt-6 rounded-xl border border-[#c9a96e]/25 bg-[#0e1015] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#e4c890]">
+                      <Landmark className="h-4 w-4 text-[#c9a96e]" />
+                      <span>الحساب البنكي للمنصة (لتحصيل العمولة فقط — منفصل عن حسابات البائعين والمشترين)</span>
+                    </div>
+                    <span className="text-[10px] text-[#9b9588]">مخفي افتراضياً</span>
+                  </div>
+                  <div className="mt-3 space-y-2 text-xs">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#9b9588]">البنك</span>
+                      <span dir="ltr" className="text-[#f3efe6]">{overview.bankWire.bankName}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-white/10 bg-black/45 px-3 py-2">
+                      <span className="text-[#9b9588]">IBAN</span>
+                      <div className="flex items-center gap-2">
+                        <span dir="ltr" className="font-mono-num text-[#e4c890]">
+                          {commissionIbanVisible
+                            ? overview.bankWire.formattedIban || overview.bankWire.iban
+                            : overview.bankWire.maskedIban || 'SA94 •••• •••• •••• •••• 6208'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setCommissionIbanVisible((v) => !v)}
+                          aria-label={commissionIbanVisible ? 'إخفاء رقم الآيبان' : 'إظهار رقم الآيبان'}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-white/15 px-2 py-0.5 text-[10px] text-[#d6cdbc] hover:border-[#c9a96e]/50 hover:text-[#f3efe6]"
+                        >
+                          {commissionIbanVisible ? (
+                            <>
+                              <EyeOff className="h-3 w-3" />
+                              <span>إخفاء</span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="h-3 w-3" />
+                              <span>إظهار</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(overview.bankWire.iban).then(() => {
+                              setCopiedCommissionIban(true);
+                              window.setTimeout(() => setCopiedCommissionIban(false), 1800);
+                            });
+                          }}
+                          aria-label="نسخ رقم الآيبان"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#c9a96e]/35 bg-[#c9a96e]/10 px-2 py-0.5 text-[10px] text-[#e4c890] hover:bg-[#c9a96e]/20"
+                        >
+                          {copiedCommissionIban ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-400" />
+                              <span>تم النسخ</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              <span>نسخ</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

@@ -1,0 +1,243 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public seller/member summary without PII",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "city": { "type": "string", "maxLength": 60 },
+        "pledgeNumber": { "type": "string", "maxLength": 32 },
+        "pledgeCommissionRatePct": { "type": "number" },
+        "isVerifiedSeller": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "isVerifiedSeller", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII and masked identity verification record",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 24 },
+        "idType": { "type": "string", "enum": ["saudi-national", "saudi-iqama", "gcc-id", "passport"] },
+        "maskedId": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "pledgeAccepted": { "type": "boolean" },
+        "pledgeSignedAt": { "type": "string", "maxLength": 40 },
+        "bankName": { "type": "string", "maxLength": 80 },
+        "bankAccountHolder": { "type": "string", "maxLength": 100 },
+        "maskedIban": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "phone", "idType", "maskedId", "pledgeAccepted", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Owner-only saved wishlist IDs",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wishlistIds": { "type": "array", "description": "Bounded up to 100 listing IDs" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "wishlistIds", "updatedAt"]
+    },
+    "WatchListingDoc": {
+      "title": "WatchListingDoc",
+      "description": "Published luxury timepiece listing without PII",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "brand": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "titleAr": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "reference": { "type": "string", "maxLength": 60 },
+        "year": { "type": "integer" },
+        "condition": { "type": "string", "enum": ["new", "pre-owned"] },
+        "conditionGrade": { "type": "string", "enum": ["new", "excellent", "very-good", "good", "fair", "poor"] },
+        "conditionGradeAr": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "priceUsd": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 512 },
+        "imageUrls": { "type": "array", "description": "Bounded up to 10 HTTPS/asset URLs" },
+        "hasBox": { "type": "boolean" },
+        "hasPapers": { "type": "boolean" },
+        "caseMaterialAr": { "type": "string", "maxLength": 80 },
+        "sizeMm": { "type": "number" },
+        "movementAr": { "type": "string", "maxLength": 80 },
+        "descriptionAr": { "type": "string", "maxLength": 1200 },
+        "sellerNameAr": { "type": "string", "maxLength": 100 },
+        "sellerBankName": { "type": "string", "maxLength": 80 },
+        "sellerIbanMasked": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "brand",
+        "titleAr",
+        "year",
+        "condition",
+        "conditionGrade",
+        "conditionGradeAr",
+        "priceUsd",
+        "hasBox",
+        "hasPapers",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderDoc": {
+      "title": "OrderDoc",
+      "description": "Private customer order and commission record",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "paymentReference": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "createdAtLabel": { "type": "string", "maxLength": 60 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 24 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "paymentMethod": { "type": "string", "enum": ["card", "apple-pay", "tabby", "bank-wire", "cod"] },
+        "paymentLabelAr": { "type": "string", "maxLength": 60 },
+        "paymentMode": { "type": "string", "enum": ["sandbox", "live"] },
+        "status": {
+          "type": "string",
+          "enum": ["paid-sandbox", "pending-wire", "pending-cod", "authenticated", "shipped", "completed", "cancelled"]
+        },
+        "statusLabelAr": { "type": "string", "maxLength": 80 },
+        "subtotalUsd": { "type": "number" },
+        "shippingUsd": { "type": "number" },
+        "gatewayFeeUsd": { "type": "number" },
+        "commissionRatePct": { "type": "number" },
+        "platformFeeUsd": { "type": "number" },
+        "sellerPayoutUsd": { "type": "number" },
+        "totalUsd": { "type": "number" },
+        "itemsCount": { "type": "integer" },
+        "itemsSummary": { "type": "array", "description": "Bounded up to 20 line item summaries" },
+        "buyerBankName": { "type": "string", "maxLength": 80 },
+        "buyerIbanMasked": { "type": "string", "maxLength": 40 },
+        "sellerBankSummary": { "type": "string", "maxLength": 160 },
+        "commissionAccountMasked": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "orderNumber",
+        "paymentReference",
+        "customerName",
+        "email",
+        "phone",
+        "city",
+        "paymentMethod",
+        "paymentMode",
+        "status",
+        "subtotalUsd",
+        "totalUsd",
+        "itemsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserChatThread": {
+      "title": "UserChatThread",
+      "description": "Owner-scoped buyer-seller conversation metadata",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "listingTitleAr": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "listingBrand": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "listingReference": { "type": "string", "maxLength": 60 },
+        "listingImageUrl": { "type": "string", "maxLength": 512 },
+        "sellerNameAr": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "sellerPhone": { "type": "string", "maxLength": 32 },
+        "buyerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "buyerPhone": { "type": "string", "maxLength": 32 },
+        "updatedAtLabel": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "listingId",
+        "listingTitleAr",
+        "listingBrand",
+        "sellerNameAr",
+        "buyerName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserChatMessage": {
+      "title": "UserChatMessage",
+      "description": "Single buyer-seller message inside an owner-scoped chat thread",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["buyer", "seller"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "senderPhone": { "type": "string", "maxLength": 32 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAtLabel": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "threadId", "senderRole", "senderName", "body", "createdAt"]
+    },
+    "AdminDoc": {
+      "title": "AdminDoc",
+      "description": "Trusted admin role marker document",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public seller/member summary indexed by Firebase Auth UID"
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner-only PII (email, phone, maskedId, pledge status)"
+    },
+    "/users/{userId}/preferences/store": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Owner-only saved wishlist IDs"
+    },
+    "/users/{userId}/chatThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/UserChatThread" },
+      "description": "Owner-only saved chat thread metadata"
+    },
+    "/users/{userId}/chatThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/UserChatMessage" },
+      "description": "Owner-only chat messages inside a saved thread"
+    },
+    "/listings/{listingId}": {
+      "schema": { "$ref": "#/entities/WatchListingDoc" },
+      "description": "Published luxury watch listings without PII"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderDoc" },
+      "description": "Owner-scoped marketplace orders and commission records"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminDoc" },
+      "description": "Admin role records"
+    }
+  }
+}

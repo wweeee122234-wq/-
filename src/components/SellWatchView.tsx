@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Calculator,
   CheckCircle2,
-  FileSignature,
+  Landmark,
   ShieldCheck,
   Star,
   Upload,
@@ -11,7 +11,6 @@ import {
 import { STORE_BRANDS } from '../data/marketplaceCatalog';
 import {
   AiAppraisalResult,
-  UserAccount,
   WatchConditionGradeId,
   WatchConditionId,
   WatchListing,
@@ -22,10 +21,12 @@ import {
   compressImageFileToDataUrl,
   formatUsdPrice,
   getConditionGradeMeta,
-  isAccountVerifiedForSelling,
+  isValidBankIban,
   isValidMobileNumber,
+  maskBankIban,
   MAX_LISTING_IMAGES,
   MAX_SINGLE_IMAGE_BYTES,
+  normalizeBankIban,
   promoteImageToCover,
   removeImageAtIndex,
   WATCH_CONDITION_GRADES,
@@ -33,16 +34,12 @@ import {
 
 interface SellWatchViewProps {
   commissionRatePct: number;
-  account: UserAccount | null;
-  onOpenAccount: () => void;
   onPublishListing: (listing: WatchListing) => void;
   onGoToStore: () => void;
 }
 
 export function SellWatchView({
   commissionRatePct,
-  account,
-  onOpenAccount,
   onPublishListing,
   onGoToStore,
 }: SellWatchViewProps) {
@@ -56,24 +53,16 @@ export function SellWatchView({
   const [hasBox, setHasBox] = useState(true);
   const [hasPapers, setHasPapers] = useState(true);
   const [priceUsd, setPriceUsd] = useState('');
-  const [sellerName, setSellerName] = useState(account?.fullName ?? '');
-  const [sellerPhone, setSellerPhone] = useState(account?.phone ?? '');
+  const [sellerName, setSellerName] = useState('');
+  const [sellerPhone, setSellerPhone] = useState('');
+  const [sellerBankName, setSellerBankName] = useState('');
+  const [sellerIban, setSellerIban] = useState('');
   const [description, setDescription] = useState('');
   const [imagePreviews, setImagePreviews] = useState<string[]>([]);
   const [uploadingImages, setUploadingImages] = useState(false);
   const [isDraggingImages, setIsDraggingImages] = useState(false);
 
   const selectedGradeMeta = getConditionGradeMeta(conditionGrade, condition);
-  const isVerified = isAccountVerifiedForSelling(account);
-
-  useEffect(() => {
-    if (account?.fullName && !sellerName.trim()) {
-      setSellerName(account.fullName);
-    }
-    if (account?.phone && !sellerPhone.trim()) {
-      setSellerPhone(account.phone);
-    }
-  }, [account, sellerName, sellerPhone]);
 
   const [appraising, setAppraising] = useState(false);
   const [appraisal, setAppraisal] = useState<AiAppraisalResult | null>(null);
@@ -142,7 +131,6 @@ export function SellWatchView({
     if (e.target.files) {
       void processSelectedFiles(e.target.files);
     }
-    // Reset input so selecting the same files again still triggers onChange
     e.target.value = '';
   };
 
@@ -192,13 +180,6 @@ export function SellWatchView({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isVerified) {
-      setErrorMsg(
-        `يجب تسجيل حساب Google وإدخال رقم الجوال ورقم الهوية والتوقيع على التعهد بدفع عمولة المنصة (${commissionRatePct}%) قبل عرض الساعة.`
-      );
-      onOpenAccount();
-      return;
-    }
     const numericPrice = Number(priceUsd);
     if (!modelName.trim() || !sellerName.trim() || !numericPrice || numericPrice < 500) {
       setErrorMsg('يرجى تعبئة الطراز واسم البائع وسعر صحيح (500 دولار فأكثر).');
@@ -208,11 +189,18 @@ export function SellWatchView({
       setErrorMsg('رقم جوال البائع مطلوب. يرجى إدخال رقم جوال صحيح لتواصل المشترين معك.');
       return;
     }
+    const cleanSellerIban = normalizeBankIban(sellerIban);
+    if (cleanSellerIban && !isValidBankIban(cleanSellerIban)) {
+      setErrorMsg('رقم آيبان البائع المدخل غير صحيح. اتركه فارغاً أو أدخل آيبان صحيحاً (مثال: SA03...).');
+      return;
+    }
     setErrorMsg('');
 
     const title = appraisal?.suggestedTitleAr || `${brand} ${modelName.trim()}`;
     const defaultImage = '/src/assets/images/watch_movement_macro_1798221871530.jpg';
     const finalImages = imagePreviews.length > 0 ? imagePreviews : [defaultImage];
+    const resolvedMaskedIban = cleanSellerIban ? maskBankIban(cleanSellerIban) : undefined;
+
     const listing: WatchListing = {
       id: `user-${Date.now()}`,
       brand,
@@ -235,6 +223,9 @@ export function SellWatchView({
         `ساعة ${brand} ${modelName.trim()} معروضة للبيع المباشر عبر سوق DAR AL-TAJ (${selectedGradeMeta.shortAr}).`,
       sellerNameAr: sellerName.trim(),
       sellerPhone: sellerPhone.trim(),
+      sellerBankName: sellerBankName.trim() || undefined,
+      sellerBankHolder: sellerName.trim(),
+      sellerIbanMasked: resolvedMaskedIban,
       isUserListing: true,
     };
 
@@ -276,58 +267,17 @@ export function SellWatchView({
           </div>
         )}
 
-        {/* Seller Verification & Commission Pledge Gate */}
-        {isVerified && account ? (
-          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-5 py-3.5 text-xs">
-            <div className="flex items-center gap-2.5 text-[#e6f5ec]">
-              <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-400" />
-              <div>
-                <span className="font-semibold">حساب بائع موثّق ومتعهّد بدفع العمولة: </span>
-                <span className="text-emerald-200">{account.fullName}</span>
-                <span className="mx-2 text-white/30">·</span>
-                <span className="text-[#c6beb0]">
-                  الهوية: <span dir="ltr" className="font-mono-num text-[#f3efe6]">{account.maskedId}</span>
-                </span>
-                {account.pledgeNumber && (
-                  <>
-                    <span className="mx-2 text-white/30">·</span>
-                    <span dir="ltr" className="font-mono-num text-[#e4c890]">
-                      #{account.pledgeNumber}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenAccount}
-              className="cursor-pointer rounded-md border border-emerald-400/35 px-3 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/15"
-            >
-              عرض التعهد
-            </button>
+        <div className="mb-6 flex items-center gap-3 rounded-xl border border-[#c9a96e]/35 bg-[#c9a96e]/10 px-5 py-4">
+          <ShieldCheck className="h-5 w-5 shrink-0 text-[#e4c890]" />
+          <div>
+            <h2 className="text-sm font-semibold text-[#f3efe6]">
+              نشر مباشر وسهل — عمولة المنصة (<span dir="ltr" className="font-mono-num">{commissionRatePct}%</span>) تُحول لحساب المنصة البنكي
+            </h2>
+            <p className="mt-0.5 text-xs text-[#cbbda0]">
+              املأ تفاصيل الساعة ورقم الجوال للتواصل المباشر عبر واتساب أو الدردشة الداخلية مع المشترين.
+            </p>
           </div>
-        ) : (
-          <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#c9a96e]/35 bg-[#c9a96e]/10 px-5 py-4">
-            <div className="flex items-start gap-3">
-              <FileSignature className="mt-0.5 h-5 w-5 shrink-0 text-[#e4c890]" />
-              <div>
-                <h2 className="text-sm font-semibold text-[#f3efe6]">
-                  توثيق البائع والتعهد بدفع عمولة المنصة (<span dir="ltr" className="font-mono-num">{commissionRatePct}%</span>)
-                </h2>
-                <p className="mt-0.5 text-xs text-[#cbbda0]">
-                  قبل عرض ساعتك للبيع، يرجى تسجيل حساب Google وإدخال رقم الهوية وتوقيع التعهد بدفع عمولة المنصة.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenAccount}
-              className="cursor-pointer whitespace-nowrap rounded-md bg-[#c9a96e] px-4 py-2 text-xs font-semibold text-[#111216] transition-colors hover:bg-[#dfc28b]"
-            >
-              توثيق الحساب والتعهد
-            </button>
-          </div>
-        )}
+        </div>
 
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
           {/* Form Column */}
@@ -480,6 +430,7 @@ export function SellWatchView({
                 <span className="mb-1.5 block text-xs text-[#9b9588]">اسم البائع</span>
                 <input
                   type="text"
+                  required
                   value={sellerName}
                   onChange={(e) => setSellerName(e.target.value)}
                   placeholder="الاسم أو المعرض"
@@ -488,7 +439,7 @@ export function SellWatchView({
               </label>
               <label className="block">
                 <span className="mb-1.5 block text-xs text-[#9b9588]">
-                  رقم الجوال للتواصل <span className="text-[#e4c890]">*</span>
+                  رقم الجوال (واتساب للتواصل) <span className="text-[#e4c890]">*</span>
                 </span>
                 <input
                   type="tel"
@@ -502,23 +453,72 @@ export function SellWatchView({
               </label>
             </div>
 
+            {/* Separated Seller Receiving Bank Account */}
+            <div className="space-y-3 rounded-lg border border-emerald-500/20 bg-emerald-500/[0.04] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                  <Landmark className="h-4 w-4 text-emerald-400" />
+                  <span>حساب البائع البنكي لاستلام ثمن الساعة (منفصل عن حساب المنصة)</span>
+                </span>
+                <span className="text-[10px] text-[#9b9588]">يُعرض مموّهاً للمشتري</span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-[#9b9588]">اسم بنك البائع</span>
+                  <input
+                    type="text"
+                    value={sellerBankName}
+                    onChange={(e) => setSellerBankName(e.target.value)}
+                    placeholder="مصرف الراجحي / البنك الأهلي"
+                    className="w-full rounded-md border border-white/15 bg-black/40 px-3 py-2 text-xs text-[#f3efe6] placeholder:text-[#6e695f] focus:border-[#c9a96e] focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-[#9b9588]">آيبان البائع (اختياري)</span>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={sellerIban}
+                    onChange={(e) => setSellerIban(normalizeBankIban(e.target.value))}
+                    placeholder="SA0380000000608010167519"
+                    className="w-full rounded-md border border-white/15 bg-black/40 px-3 py-2 text-left font-mono-num text-xs text-[#f3efe6] placeholder:text-[#6e695f] focus:border-[#c9a96e] focus:outline-none"
+                  />
+                </label>
+              </div>
+            </div>
+
             {Number(priceUsd) > 0 && (() => {
               const comm = calculateSellerCommission(Number(priceUsd), commissionRatePct);
+              const sellerBankPreview = sellerBankName.trim() || 'حساب البائع البنكي';
               return (
-                <div className="rounded-lg border border-[#c9a96e]/25 bg-[#c9a96e]/6 p-3.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[#c6beb0]">
-                      عمولة المنصة (<span dir="ltr" className="font-mono-num">{comm.commissionRatePct}%</span>)
-                    </span>
-                    <span dir="ltr" className="font-mono-num text-[#e09f87]">
-                      - {formatUsdPrice(comm.platformFeeUsd)}
+                <div className="space-y-2.5 rounded-lg border border-[#c9a96e]/30 bg-[#c9a96e]/8 p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9b9588]">
+                    <span>حساب قيمة عمولة المنصة حسب سعر الساعة</span>
+                    <span dir="ltr" className="font-mono-num text-[#f3efe6]">
+                      {formatUsdPrice(comm.grossPriceUsd)} × {comm.commissionRatePct}%
                     </span>
                   </div>
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
-                    <span className="font-medium text-[#f3efe6]">صافي المبلغ المستحق لك عند البيع</span>
-                    <span dir="ltr" className="font-mono-num text-sm font-semibold text-[#e4c890]">
-                      {formatUsdPrice(comm.sellerPayoutUsd)}
-                    </span>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div className="rounded-md border border-emerald-500/25 bg-black/35 p-3">
+                      <div className="text-[10px] text-emerald-300">
+                        1. يُحوَّل لحساب البائع ({sellerBankPreview})
+                      </div>
+                      <div dir="ltr" className="mt-1 font-mono-num text-base font-semibold text-[#f3efe6]">
+                        {formatUsdPrice(comm.sellerPayoutUsd)}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-[#9b9588]">صافي ثمن الساعة بعد العمولة</div>
+                    </div>
+                    <div className="rounded-md border border-[#c9a96e]/35 bg-black/35 p-3">
+                      <div className="text-[10px] text-[#e4c890]">
+                        2. يُحوَّل لحساب المنصة البنكي (للعمولة فقط)
+                      </div>
+                      <div dir="ltr" className="mt-1 font-mono-num text-base font-semibold text-[#e4c890]">
+                        {formatUsdPrice(comm.platformFeeUsd)}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-[#9b9588]">
+                        نسبة <span dir="ltr" className="font-mono-num">{comm.commissionRatePct}%</span> من سعر الساعة
+                      </div>
+                    </div>
                   </div>
                 </div>
               );

@@ -39,6 +39,9 @@ export interface WatchListing {
   descriptionAr: string;
   sellerNameAr?: string;
   sellerPhone?: string;
+  sellerBankName?: string;
+  sellerBankHolder?: string;
+  sellerIbanMasked?: string;
   isUserListing?: boolean;
   featured?: boolean;
 }
@@ -51,6 +54,9 @@ export interface CartItem {
   priceUsd: number;
   quantity: number;
   imageUrl?: string;
+  sellerNameAr?: string;
+  sellerBankName?: string;
+  sellerIbanMasked?: string;
   kind: 'store-watch';
 }
 
@@ -78,6 +84,11 @@ export interface OrderLineItem {
   titleAr: string;
   quantity: number;
   unitPriceUsd: number;
+  commissionUsd?: number;
+  sellerNetUsd?: number;
+  sellerNameAr?: string;
+  sellerBankName?: string;
+  sellerIbanMasked?: string;
   kind: CartItem['kind'];
 }
 
@@ -86,6 +97,26 @@ export interface CommissionBreakdown {
   commissionRatePct: number;
   platformFeeUsd: number;
   sellerPayoutUsd: number;
+}
+
+export interface WatchOrderBankSplit {
+  watchSubtotalUsd: number;
+  commissionRatePct: number;
+  platformCommissionUsd: number;
+  sellerWatchPayoutUsd: number;
+  shippingAndFeesUsd: number;
+  buyerTotalPayableUsd: number;
+  itemsBreakdown: {
+    titleAr: string;
+    quantity: number;
+    unitPriceUsd: number;
+    lineSubtotalUsd: number;
+    commissionUsd: number;
+    sellerNetUsd: number;
+    sellerNameAr: string;
+    sellerBankLabel: string;
+  }[];
+  sellerAccountsSummary: string;
 }
 
 export interface PlatformLedgerTotals {
@@ -109,6 +140,10 @@ export interface MarketplaceOrder {
   cardBrand?: CardBrandId;
   cardLast4?: string;
   wireReference?: string;
+  buyerBankName?: string;
+  buyerIbanMasked?: string;
+  sellerBankSummary?: string;
+  commissionAccountMasked?: string;
   status: OrderStatusId;
   statusLabelAr: string;
   subtotalUsd: number;
@@ -154,6 +189,10 @@ export interface UserAccount {
   email: string;
   phone?: string;
   city?: string;
+  bankName?: string;
+  bankAccountHolder?: string;
+  iban?: string;
+  maskedIban?: string;
   idType: IdentityDocType;
   idNumber: string;
   maskedId: string;

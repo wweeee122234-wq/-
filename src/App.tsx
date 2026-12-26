@@ -1,22 +1,41 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AccountModal } from './components/AccountModal';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { AdminPage } from './components/AdminPage';
 import { CartDrawer } from './components/CartDrawer';
+import { CommissionPaymentModal } from './components/CommissionPaymentModal';
 import { Footer } from './components/Footer';
+import { GmailComposeDraft, GmailModal } from './components/GmailModal';
 import { Header } from './components/Header';
 import { MessagesModal } from './components/MessagesModal';
 import { OrdersModal } from './components/OrdersModal';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { SellWatchView } from './components/SellWatchView';
 import { StoreView } from './components/StoreView';
+import {
+  clearGoogleAccessToken,
+  googleWorkspaceSignIn,
+  googleWorkspaceSignOut,
+  initGoogleAuth,
+} from './services/googleAuth';
+import { chatSocket, type ChatConnectionStatus } from './services/chatSocket';
+import {
+  deleteChatThreadFromFirestore,
+  deleteListingFromFirestore,
+  loadPublicListingsFromFirestore,
+  loadUserChatThreadsFromFirestore,
+  loadUserOrdersFromFirestore,
+  loadWishlistFromFirestore,
+  saveChatMessageToFirestore,
+  saveListingToFirestore,
+  saveOrderToFirestore,
+  saveWishlistToFirestore,
+} from './services/firebase';
 import { INITIAL_WATCH_LISTINGS } from './data/marketplaceCatalog';
 import {
   AppSectionId,
   CartItem,
   MarketplaceOrder,
   MessageThread,
-  PledgeRecord,
-  UserAccount,
   WatchListing,
 } from './types/marketplace';
 import {
@@ -29,14 +48,14 @@ import {
   DEFAULT_PLATFORM_COMMISSION_PCT,
   getListingContactPhone,
   getListingSellerLabel,
+  getThreadIdForListing,
+  mergeServerThreads,
   MESSAGES_STORAGE_KEY,
   ORDERS_STORAGE_KEY,
   safeLoadArray,
-  safeLoadObject,
   safeSaveArray,
-  safeSaveObject,
   updateCartQuantity,
-  USER_ACCOUNT_STORAGE_KEY,
+  upsertIncomingServerThread,
   USER_LISTINGS_STORAGE_KEY,
   WISHLIST_STORAGE_KEY,
 } from './utils/marketplaceLogic';
@@ -47,12 +66,58 @@ export default function App() {
   const [ordersOpen, setOrdersOpen] = useState(false);
   const [messagesOpen, setMessagesOpen] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [pendingChatListing, setPendingChatListing] = useState<WatchListing | null>(null);
+  const [chatConnectionStatus, setChatConnectionStatus] =
+    useState<ChatConnectionStatus>('connecting');
+  const [roomOnlineCounts, setRoomOnlineCounts] = useState<Record<string, number>>({});
+  const [typingState, setTypingState] = useState<{
+    threadId: string;
+    senderRole: 'buyer' | 'seller';
+    senderName: string;
+    isTyping: boolean;
+  } | null>(null);
+  const sentMessageIdsRef = useRef<Set<string>>(new Set());
+  const typingClearTimerRef = useRef<number | null>(null);
+  const messagesOpenRef = useRef(messagesOpen);
+  useEffect(() => {
+    messagesOpenRef.current = messagesOpen;
+  }, [messagesOpen]);
   const [isAdminRoute, setIsAdminRoute] = useState(
     () => window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/')
   );
-  const [accountOpen, setAccountOpen] = useState(false);
+  const [gmailOpen, setGmailOpen] = useState(false);
+  const [commissionModalOpen, setCommissionModalOpen] = useState(false);
+  const [gmailInitialCompose, setGmailInitialCompose] = useState<GmailComposeDraft | null>(null);
   const [selectedListing, setSelectedListing] = useState<WatchListing | null>(null);
   const [toastMsg, setToastMsg] = useState('');
+
+  // Google Workspace Auth & In-Memory Gmail Access Token
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(true);
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
+  const [isGoogleLoggingIn, setIsGoogleLoggingIn] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth(
+      (signedInUser, accessToken) => {
+        setGoogleUser(signedInUser);
+        setGoogleAccessToken(accessToken);
+        setNeedsAuth(false);
+        setIsCheckingAuth(false);
+      },
+      () => {
+        setGoogleAccessToken(null);
+        setNeedsAuth(true);
+        setIsCheckingAuth(false);
+      },
+      (firebaseUser) => {
+        setGoogleUser(firebaseUser);
+      }
+    );
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
@@ -65,9 +130,6 @@ export default function App() {
   }, []);
 
   // Marketplace State (persisted locally)
-  const [userAccount, setUserAccount] = useState<UserAccount | null>(() =>
-    safeLoadObject<UserAccount>(USER_ACCOUNT_STORAGE_KEY)
-  );
   const [userListings, setUserListings] = useState<WatchListing[]>(() =>
     safeLoadArray<WatchListing>(USER_LISTINGS_STORAGE_KEY)
   );
@@ -93,7 +155,6 @@ export default function App() {
     return DEFAULT_PLATFORM_COMMISSION_PCT;
   });
 
-  useEffect(() => safeSaveObject(USER_ACCOUNT_STORAGE_KEY, userAccount), [userAccount]);
   useEffect(() => safeSaveArray(USER_LISTINGS_STORAGE_KEY, userListings), [userListings]);
   useEffect(() => safeSaveArray(CART_STORAGE_KEY, cartItems), [cartItems]);
   useEffect(() => safeSaveArray(ORDERS_STORAGE_KEY, orders), [orders]);
@@ -107,7 +168,7 @@ export default function App() {
     }
   }, [commissionRatePct]);
 
-  // Sync authoritative commission rate from server on initial boot
+  // Sync authoritative commission rate and public Firestore watch listings on boot
   useEffect(() => {
     fetch('/api/payments/config')
       .then((res) => (res.ok ? res.json() : null))
@@ -119,7 +180,67 @@ export default function App() {
       .catch(() => {
         // Keep local fallback quietly
       });
+
+    loadPublicListingsFromFirestore()
+      .then((remoteListings) => {
+        if (remoteListings.length > 0) {
+          setUserListings((prev) => {
+            const byId = new Map<string, WatchListing>();
+            for (const item of prev) byId.set(item.id, item);
+            for (const item of remoteListings) {
+              if (!byId.has(item.id)) byId.set(item.id, item);
+            }
+            return Array.from(byId.values());
+          });
+        }
+      })
+      .catch(() => {
+        // Keep local listings if Firestore listings are unavailable
+      });
+
+    fetch('/api/messages')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.threads) && data.threads.length > 0) {
+          setMessageThreads((prev) => mergeServerThreads(prev, data.threads as MessageThread[]));
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  const verifiedUid = googleUser && googleUser.emailVerified ? googleUser.uid : null;
+  useEffect(() => {
+    if (!verifiedUid) return;
+    let cancelled = false;
+
+    Promise.allSettled([
+      loadUserOrdersFromFirestore(verifiedUid),
+      loadWishlistFromFirestore(verifiedUid),
+      loadUserChatThreadsFromFirestore(verifiedUid),
+    ]).then(([ordersRes, wishRes, chatRes]) => {
+      if (cancelled) return;
+      if (ordersRes.status === 'fulfilled' && ordersRes.value.length > 0) {
+        setOrders((prev) => {
+          const seen = new Set(prev.map((o) => o.orderNumber));
+          const merged = [...prev];
+          for (const ord of ordersRes.value) {
+            if (!seen.has(ord.orderNumber)) merged.push(ord);
+          }
+          return merged.slice(0, 30);
+        });
+      }
+      if (wishRes.status === 'fulfilled' && wishRes.value) {
+        setWishlistIds((prev) => Array.from(new Set([...prev, ...wishRes.value!])).slice(0, 100));
+      }
+      if (chatRes.status === 'fulfilled' && chatRes.value.length > 0) {
+        setMessageThreads((prev) => mergeServerThreads(prev, chatRes.value));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [verifiedUid]);
 
   const allListings = useMemo(
     () => [...userListings, ...INITIAL_WATCH_LISTINGS],
@@ -133,15 +254,61 @@ export default function App() {
     window.setTimeout(() => setToastMsg(''), 2600);
   }, []);
 
+  // Real-time WebSocket connection for buyer-seller live chat
+  useEffect(() => {
+    chatSocket.setCallbacks({
+      onStatusChange: (status) => {
+        setChatConnectionStatus(status);
+      },
+      onInit: (serverThreads) => {
+        setMessageThreads((prev) => mergeServerThreads(prev, serverThreads));
+      },
+      onMessage: (serverThread, incomingMsg) => {
+        setMessageThreads((prev) => upsertIncomingServerThread(prev, serverThread));
+        if (!sentMessageIdsRef.current.has(incomingMsg.id) && !messagesOpenRef.current) {
+          showToast(`رسالة جديدة في محادثة «${serverThread.listingTitleAr}»`);
+        }
+      },
+      onDeleted: (threadId) => {
+        setMessageThreads((prev) => prev.filter((t) => t.id !== threadId));
+      },
+      onPresence: (threadId, onlineCount) => {
+        setRoomOnlineCounts((prev) => ({ ...prev, [threadId]: onlineCount }));
+      },
+      onTyping: (threadId, senderRole, senderName, isTyping) => {
+        setTypingState({ threadId, senderRole, senderName, isTyping });
+        if (typingClearTimerRef.current !== null) {
+          window.clearTimeout(typingClearTimerRef.current);
+        }
+        if (isTyping) {
+          typingClearTimerRef.current = window.setTimeout(() => {
+            setTypingState(null);
+          }, 3500);
+        }
+      },
+    });
+    chatSocket.connect();
+    return () => {
+      if (typingClearTimerRef.current !== null) {
+        window.clearTimeout(typingClearTimerRef.current);
+      }
+      chatSocket.disconnect();
+    };
+  }, [showToast]);
+
   const handleToggleWishlist = useCallback(
     (id: string) => {
       setWishlistIds((prev) => {
         const exists = prev.includes(id);
         showToast(exists ? 'تمت إزالة الساعة من المفضلة' : 'تم حفظ الساعة في المفضلة');
-        return exists ? prev.filter((item) => item !== id) : [id, ...prev];
+        const next = exists ? prev.filter((item) => item !== id) : [id, ...prev];
+        if (verifiedUid) {
+          void saveWishlistToFirestore(verifiedUid, next).catch(() => {});
+        }
+        return next;
       });
     },
-    [showToast]
+    [showToast, verifiedUid]
   );
 
   const handleAddListingToCart = useCallback(
@@ -154,6 +321,9 @@ export default function App() {
           subtitleAr: `${listing.brand} · ${listing.condition === 'new' ? 'جديد' : 'مستعمل'}`,
           priceUsd: listing.priceUsd,
           imageUrl: listing.imageUrl,
+          sellerNameAr: getListingSellerLabel(listing),
+          sellerBankName: listing.sellerBankName,
+          sellerIbanMasked: listing.sellerIbanMasked,
           kind: 'store-watch',
         })
       );
@@ -162,10 +332,16 @@ export default function App() {
     [showToast]
   );
 
-  const handleOrderComplete = useCallback((order: MarketplaceOrder) => {
-    setOrders((prev) => [order, ...prev].slice(0, 30));
-    setCartItems([]);
-  }, []);
+  const handleOrderComplete = useCallback(
+    (order: MarketplaceOrder) => {
+      setOrders((prev) => [order, ...prev].slice(0, 30));
+      setCartItems([]);
+      if (verifiedUid) {
+        void saveOrderToFirestore(verifiedUid, order).catch(() => {});
+      }
+    },
+    [verifiedUid]
+  );
 
   const handlePublishListing = useCallback(
     (listing: WatchListing) => {
@@ -184,37 +360,91 @@ export default function App() {
           priceUsd: listing.priceUsd,
           sellerNameAr: getListingSellerLabel(listing),
           sellerPhone: getListingContactPhone(listing),
+          sellerBankName: listing.sellerBankName,
+          sellerIbanMasked: listing.sellerIbanMasked,
           hasBox: listing.hasBox,
           hasPapers: listing.hasPapers,
           photosCount: listing.imageUrls?.length ?? (listing.imageUrl ? 1 : 0),
         }),
       }).catch(() => {});
+      if (verifiedUid) {
+        void saveListingToFirestore(verifiedUid, listing).catch(() => {});
+      }
       showToast('تم نشر ساعتك في المتجر بنجاح');
     },
-    [showToast]
+    [showToast, verifiedUid]
   );
 
   const handleDeleteUserListing = useCallback(
     (id: string) => {
       setUserListings((prev) => prev.filter((l) => l.id !== id));
+      if (verifiedUid) {
+        void deleteListingFromFirestore(id).catch(() => {});
+      }
       showToast('تم حذف العرض من المتجر');
     },
-    [showToast]
+    [showToast, verifiedUid]
   );
 
-  const handleSaveAccount = useCallback(
-    (nextAccount: UserAccount, _pledge?: PledgeRecord) => {
-      setUserAccount(nextAccount);
-      showToast(`تم توثيق حساب ${nextAccount.fullName} وحفظ التعهد بنجاح`);
-    },
-    [showToast]
-  );
-
-  const handleSignOut = useCallback(() => {
-    setUserAccount(null);
-    setAccountOpen(false);
-    showToast('تم تسجيل الخروج من الحساب');
+  const handleGoogleSignIn = useCallback(async (): Promise<User | null> => {
+    setIsGoogleLoggingIn(true);
+    setAuthNotice(null);
+    try {
+      const result = await googleWorkspaceSignIn();
+      if (result) {
+        setGoogleUser(result.user);
+        setGoogleAccessToken(result.accessToken);
+        setNeedsAuth(false);
+        showToast(`تم ربط حساب Gmail (${result.user.email ?? 'Google'}) بنجاح`);
+        return result.user;
+      }
+      return null;
+    } catch (err) {
+      console.error('Google Sign-In failed:', err);
+      setAuthNotice('تعذر إتمام تسجيل الدخول بحساب Google. يرجى السماح بالنوافذ المنبثقة والمحاولة مرة أخرى.');
+      return null;
+    } finally {
+      setIsGoogleLoggingIn(false);
+    }
   }, [showToast]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    await googleWorkspaceSignOut();
+    setGoogleUser(null);
+    setGoogleAccessToken(null);
+    setNeedsAuth(true);
+    showToast('تم فصل حساب Gmail');
+  }, [showToast]);
+
+  const handleGoogleUnauthorized = useCallback(() => {
+    clearGoogleAccessToken();
+    setGoogleAccessToken(null);
+    setNeedsAuth(true);
+  }, []);
+
+  const handleSendReceiptViaGmail = useCallback((order: MarketplaceOrder) => {
+    const itemsList = order.lineItems
+      .map((li) => `- ${li.titleAr} (×${li.quantity}): $${li.unitPriceUsd * li.quantity}`)
+      .join('\n');
+    setGmailInitialCompose({
+      to: order.email,
+      subject: `إيصال طلب #${order.orderNumber} — DAR AL-TAJ`,
+      body:
+        `مرحباً ${order.customerName},\n\n` +
+        `تفاصيل طلبك لدى DAR AL-TAJ:\n` +
+        `رقم الطلب: #${order.orderNumber}\n` +
+        `المرجع: ${order.paymentReference}\n` +
+        `الحالة: ${order.statusLabelAr}\n` +
+        `طريقة الدفع: ${order.paymentLabelAr}\n` +
+        `المدينة: ${order.city}\n\n` +
+        `القطع:\n${itemsList}\n\n` +
+        `صافي مستحقات البائع (بعد خصم العمولة): $${order.sellerPayoutUsd}\n` +
+        `عمولة المنصة حسب أسعار الساعات (${order.commissionRatePct}% لحساب دار التاج فقط): $${order.platformFeeUsd}\n` +
+        `الإجمالي: $${order.totalUsd}\n\n` +
+        `مع تحيات دار التاج للساعات الفاخرة`,
+    });
+    setGmailOpen(true);
+  }, []);
 
   const handleSendListingMessage = useCallback(
     (
@@ -227,7 +457,13 @@ export default function App() {
         day: 'numeric',
         month: 'short',
       });
-      const threadId = `thr_${listing.id}`;
+      const threadId = getThreadIdForListing(listing.id);
+      const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      sentMessageIdsRef.current.add(messageId);
+
+      const sellerNameAr = getListingSellerLabel(listing);
+      const sellerPhone = getListingContactPhone(listing);
+
       setMessageThreads((prev) =>
         appendMessageToThreads(
           prev,
@@ -237,13 +473,13 @@ export default function App() {
             listingBrand: listing.brand,
             listingReference: listing.reference,
             listingImageUrl: listing.imageUrl,
-            sellerNameAr: getListingSellerLabel(listing),
-            sellerPhone: getListingContactPhone(listing),
+            sellerNameAr,
+            sellerPhone,
             buyerName: payload.buyerName,
             buyerPhone: payload.buyerPhone,
           },
           {
-            id: `msg_${Date.now()}`,
+            id: messageId,
             senderRole: 'buyer',
             senderName: payload.buyerName,
             senderPhone: payload.buyerPhone,
@@ -252,101 +488,200 @@ export default function App() {
           }
         )
       );
-      fetch('/api/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          threadId,
-          listingId: listing.id,
-          listingTitleAr: listing.titleAr,
-          sellerNameAr: getListingSellerLabel(listing),
-          sellerPhone: getListingContactPhone(listing),
-          buyerName: payload.buyerName,
-          buyerPhone: payload.buyerPhone,
-          senderRole: 'buyer',
-          senderName: payload.buyerName,
-          senderPhone: payload.buyerPhone,
-          body: payload.body,
-          createdAt,
-        }),
-      }).catch(() => {});
+
+      chatSocket.sendMessage({
+        threadId,
+        messageId,
+        listingId: listing.id,
+        listingTitleAr: listing.titleAr,
+        listingBrand: listing.brand,
+        listingReference: listing.reference,
+        listingImageUrl: listing.imageUrl?.startsWith('data:') ? undefined : listing.imageUrl,
+        sellerNameAr,
+        sellerPhone,
+        buyerName: payload.buyerName,
+        buyerPhone: payload.buyerPhone,
+        senderRole: 'buyer',
+        senderName: payload.buyerName,
+        senderPhone: payload.buyerPhone,
+        body: payload.body,
+        createdAt,
+      });
+
+      if (verifiedUid) {
+        void saveChatMessageToFirestore(
+          verifiedUid,
+          {
+            id: threadId,
+            listingId: listing.id,
+            listingTitleAr: listing.titleAr,
+            listingBrand: listing.brand,
+            listingReference: listing.reference,
+            listingImageUrl: listing.imageUrl,
+            sellerNameAr,
+            sellerPhone,
+            buyerName: payload.buyerName,
+            buyerPhone: payload.buyerPhone,
+            updatedAt: createdAt,
+          },
+          {
+            id: messageId,
+            senderRole: 'buyer',
+            senderName: payload.buyerName,
+            senderPhone: payload.buyerPhone,
+            body: payload.body,
+            createdAt,
+          }
+        ).catch(() => {});
+      }
+
       showToast('تم إرسال رسالتك إلى البائع');
       return threadId;
     },
-    [showToast]
+    [showToast, verifiedUid]
   );
 
-  const handleReplyThread = useCallback(
-    (
-      threadId: string,
-      payload: { senderRole: 'buyer' | 'seller'; senderName: string; senderPhone?: string; body: string }
-    ) => {
+  const handleSendChatMessage = useCallback(
+    (payload: {
+      thread: MessageThread;
+      senderRole: 'buyer' | 'seller';
+      senderName: string;
+      senderPhone?: string;
+      buyerName: string;
+      buyerPhone?: string;
+      body: string;
+    }) => {
       const createdAt = new Date().toLocaleString('ar-EG', {
         hour: '2-digit',
         minute: '2-digit',
         day: 'numeric',
         month: 'short',
       });
-      setMessageThreads((prev) => {
-        const target = prev.find((t) => t.id === threadId);
-        if (!target) return prev;
-        fetch('/api/messages', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            threadId,
-            listingId: target.listingId,
-            listingTitleAr: target.listingTitleAr,
-            sellerNameAr: target.sellerNameAr,
-            sellerPhone: target.sellerPhone,
-            buyerName: target.buyerName,
-            buyerPhone: target.buyerPhone,
-            senderRole: payload.senderRole,
-            senderName: payload.senderName,
-            senderPhone: payload.senderPhone,
-            body: payload.body,
-            createdAt,
-          }),
-        }).catch(() => {});
-        return appendMessageToThreads(
+      const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      sentMessageIdsRef.current.add(messageId);
+      const { thread } = payload;
+
+      setMessageThreads((prev) =>
+        appendMessageToThreads(
           prev,
           {
-            listingId: target.listingId,
-            listingTitleAr: target.listingTitleAr,
-            listingBrand: target.listingBrand,
-            listingReference: target.listingReference,
-            listingImageUrl: target.listingImageUrl,
-            sellerNameAr: target.sellerNameAr,
-            sellerPhone: target.sellerPhone,
-            buyerName: target.buyerName,
-            buyerPhone: target.buyerPhone,
+            listingId: thread.listingId,
+            listingTitleAr: thread.listingTitleAr,
+            listingBrand: thread.listingBrand,
+            listingReference: thread.listingReference,
+            listingImageUrl: thread.listingImageUrl,
+            sellerNameAr: thread.sellerNameAr,
+            sellerPhone: thread.sellerPhone,
+            buyerName: payload.buyerName,
+            buyerPhone: payload.buyerPhone,
           },
           {
-            id: `msg_${Date.now()}`,
+            id: messageId,
             senderRole: payload.senderRole,
             senderName: payload.senderName,
             senderPhone: payload.senderPhone,
             body: payload.body,
             createdAt,
           }
-        );
+        )
+      );
+
+      chatSocket.sendMessage({
+        threadId: thread.id,
+        messageId,
+        listingId: thread.listingId,
+        listingTitleAr: thread.listingTitleAr,
+        listingBrand: thread.listingBrand,
+        listingReference: thread.listingReference,
+        listingImageUrl: thread.listingImageUrl?.startsWith('data:')
+          ? undefined
+          : thread.listingImageUrl,
+        sellerNameAr: thread.sellerNameAr,
+        sellerPhone: thread.sellerPhone,
+        buyerName: payload.buyerName,
+        buyerPhone: payload.buyerPhone,
+        senderRole: payload.senderRole,
+        senderName: payload.senderName,
+        senderPhone: payload.senderPhone,
+        body: payload.body,
+        createdAt,
       });
+
+      if (verifiedUid) {
+        void saveChatMessageToFirestore(
+          verifiedUid,
+          {
+            id: thread.id,
+            listingId: thread.listingId,
+            listingTitleAr: thread.listingTitleAr,
+            listingBrand: thread.listingBrand,
+            listingReference: thread.listingReference,
+            listingImageUrl: thread.listingImageUrl,
+            sellerNameAr: thread.sellerNameAr,
+            sellerPhone: thread.sellerPhone,
+            buyerName: payload.buyerName,
+            buyerPhone: payload.buyerPhone,
+            updatedAt: createdAt,
+          },
+          {
+            id: messageId,
+            senderRole: payload.senderRole,
+            senderName: payload.senderName,
+            senderPhone: payload.senderPhone,
+            body: payload.body,
+            createdAt,
+          }
+        ).catch(() => {});
+      }
+
+      setPendingChatListing((curr) =>
+        curr && getThreadIdForListing(curr.id) === thread.id ? null : curr
+      );
     },
-    []
+    [verifiedUid]
   );
 
   const handleDeleteThread = useCallback(
     (threadId: string) => {
       setMessageThreads((prev) => prev.filter((t) => t.id !== threadId));
+      chatSocket.deleteThread(threadId);
+      if (verifiedUid) {
+        void deleteChatThreadFromFirestore(verifiedUid, threadId).catch(() => {});
+      }
       showToast('تم حذف المحادثة');
     },
-    [showToast]
+    [showToast, verifiedUid]
   );
 
   const handleOpenMessages = useCallback((threadId?: string) => {
+    setPendingChatListing(null);
     setActiveThreadId(threadId ?? null);
     setMessagesOpen(true);
   }, []);
+
+  const handleStartListingChat = useCallback((listing: WatchListing) => {
+    setPendingChatListing(listing);
+    setActiveThreadId(getThreadIdForListing(listing.id));
+    setMessagesOpen(true);
+  }, []);
+
+  const handleJoinChatRoom = useCallback(
+    (threadId: string, role: 'buyer' | 'seller', name: string) => {
+      chatSocket.joinRoom(threadId, role, name);
+    },
+    []
+  );
+
+  const handleLeaveChatRoom = useCallback(() => {
+    chatSocket.leaveRoom();
+  }, []);
+
+  const handleSendChatTyping = useCallback(
+    (threadId: string, role: 'buyer' | 'seller', name: string, isTyping: boolean) => {
+      chatSocket.sendTyping(threadId, role, name, isTyping);
+    },
+    []
+  );
 
   const handleBackToStoreFromAdmin = useCallback(() => {
     window.history.pushState({}, '', '/');
@@ -371,7 +706,7 @@ export default function App() {
         cartCount={cartCount}
         ordersCount={orders.length}
         messagesCount={messageThreads.length}
-        account={userAccount}
+        isGmailConnected={!needsAuth && Boolean(googleAccessToken)}
         onSelectSection={(sec) => {
           setActiveSection(sec);
           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -379,7 +714,7 @@ export default function App() {
         onOpenCart={() => setCartOpen(true)}
         onOpenOrders={() => setOrdersOpen(true)}
         onOpenMessages={() => handleOpenMessages()}
-        onOpenAccount={() => setAccountOpen(true)}
+        onOpenGmail={() => setGmailOpen(true)}
       />
 
       {toastMsg && (
@@ -395,10 +730,12 @@ export default function App() {
         {activeSection === 'store' && (
           <StoreView
             listings={allListings}
+            commissionRatePct={commissionRatePct}
             wishlistIds={wishlistIds}
             onToggleWishlist={handleToggleWishlist}
             onSelectListing={setSelectedListing}
             onAddToCart={handleAddListingToCart}
+            onStartChat={handleStartListingChat}
             onNavigate={(sec) => {
               setActiveSection(sec);
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -409,8 +746,6 @@ export default function App() {
         {activeSection === 'sell' && (
           <SellWatchView
             commissionRatePct={commissionRatePct}
-            account={userAccount}
-            onOpenAccount={() => setAccountOpen(true)}
             onPublishListing={handlePublishListing}
             onGoToStore={() => {
               setActiveSection('store');
@@ -428,53 +763,90 @@ export default function App() {
         }}
         onOpenMessages={() => handleOpenMessages()}
         onOpenOrders={() => setOrdersOpen(true)}
-        onOpenAccount={() => setAccountOpen(true)}
+        onOpenGmail={() => setGmailOpen(true)}
+        onOpenCommissionPayment={() => setCommissionModalOpen(true)}
       />
 
       <ProductDetailModal
         listing={selectedListing}
-        account={userAccount}
+        account={null}
+        commissionRatePct={commissionRatePct}
+        activeThreadCount={
+          selectedListing
+            ? messageThreads.find((t) => t.id === getThreadIdForListing(selectedListing.id))?.messages
+                .length ?? 0
+            : 0
+        }
         onClose={() => setSelectedListing(null)}
         onAddToCart={handleAddListingToCart}
         onDeleteUserListing={handleDeleteUserListing}
         onSendMessage={handleSendListingMessage}
         onOpenMessages={handleOpenMessages}
+        onStartChat={handleStartListingChat}
       />
 
       <MessagesModal
         open={messagesOpen}
         threads={messageThreads}
         initialThreadId={activeThreadId}
-        account={userAccount}
-        onClose={() => setMessagesOpen(false)}
-        onSendReply={handleReplyThread}
+        pendingListing={pendingChatListing}
+        account={null}
+        connectionStatus={chatConnectionStatus}
+        roomOnlineCounts={roomOnlineCounts}
+        typingState={typingState}
+        onClose={() => {
+          setMessagesOpen(false);
+          setPendingChatListing(null);
+        }}
+        onJoinRoom={handleJoinChatRoom}
+        onLeaveRoom={handleLeaveChatRoom}
+        onSendTyping={handleSendChatTyping}
+        onSendChatMessage={handleSendChatMessage}
         onDeleteThread={handleDeleteThread}
       />
 
       <CartDrawer
         open={cartOpen}
         items={cartItems}
-        account={userAccount}
+        account={null}
+        commissionRatePct={commissionRatePct}
         onClose={() => setCartOpen(false)}
         onUpdateQty={(id, delta) => setCartItems((prev) => updateCartQuantity(prev, id, delta))}
         onRemoveItem={(id) => setCartItems((prev) => prev.filter((i) => i.id !== id))}
         onOrderComplete={handleOrderComplete}
         onOpenOrders={() => setOrdersOpen(true)}
+        onSendReceiptViaGmail={handleSendReceiptViaGmail}
       />
 
       <OrdersModal
         open={ordersOpen}
         orders={orders}
+        onSendReceiptViaGmail={handleSendReceiptViaGmail}
         onClose={() => setOrdersOpen(false)}
       />
 
-      <AccountModal
-        open={accountOpen}
-        account={userAccount}
+      <GmailModal
+        open={gmailOpen}
+        isCheckingAuth={isCheckingAuth}
+        needsAuth={needsAuth}
+        googleUser={googleUser}
+        accessToken={googleAccessToken}
+        isLoggingIn={isGoogleLoggingIn}
+        authNotice={authNotice}
+        initialCompose={gmailInitialCompose}
+        onSignIn={async () => {
+          await handleGoogleSignIn();
+        }}
+        onSignOut={handleGoogleSignOut}
+        onUnauthorized={handleGoogleUnauthorized}
+        onClearInitialCompose={() => setGmailInitialCompose(null)}
+        onClose={() => setGmailOpen(false)}
+      />
+
+      <CommissionPaymentModal
+        open={commissionModalOpen}
         commissionRatePct={commissionRatePct}
-        onClose={() => setAccountOpen(false)}
-        onSaveAccount={handleSaveAccount}
-        onSignOut={handleSignOut}
+        onClose={() => setCommissionModalOpen(false)}
       />
     </div>
   );
