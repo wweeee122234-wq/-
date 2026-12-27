@@ -180,7 +180,7 @@ export function CommissionPaymentModal({
                 step="any"
                 value={watchPrice}
                 onChange={(e) => setWatchPrice(e.target.value)}
-                placeholder="مثال: 20000"
+                placeholder="20000"
                 className="w-full rounded-md border border-white/15 bg-black/50 px-3 py-2 text-left font-mono-num text-sm text-[#f3efe6] placeholder:text-[#6e695f] focus:border-[#c9a96e] focus:outline-none"
               />
             </label>

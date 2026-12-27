@@ -134,7 +134,7 @@ export function StoreView({
           <div className="flex items-start gap-3">
             <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#c9a96e]" />
             <div>
-              <h2 className="text-sm font-semibold text-[#f3efe6]">حسابات بائعين موثّقة</h2>
+              <h2 className="text-sm font-semibold text-[#f3efe6]">شفافية حساب العمولة</h2>
               <p className="mt-0.5 text-xs text-[#9b9588]">
                 تُحوَّل صافي قيمة الساعة لحساب البائع، وتُحسب عمولة المنصة ({commissionRatePct}%) لحساب دار التاج فقط.
               </p>

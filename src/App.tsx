@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import { AdminPage } from './components/AdminPage';
 import { CartDrawer } from './components/CartDrawer';
 import { CommissionPaymentModal } from './components/CommissionPaymentModal';
+import { ContactsModal } from './components/ContactsModal';
 import { Footer } from './components/Footer';
 import { GmailComposeDraft, GmailModal } from './components/GmailModal';
 import { Header } from './components/Header';
@@ -86,6 +87,7 @@ export default function App() {
     () => window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/')
   );
   const [gmailOpen, setGmailOpen] = useState(false);
+  const [contactsOpen, setContactsOpen] = useState(false);
   const [commissionModalOpen, setCommissionModalOpen] = useState(false);
   const [gmailInitialCompose, setGmailInitialCompose] = useState<GmailComposeDraft | null>(null);
   const [selectedListing, setSelectedListing] = useState<WatchListing | null>(null);
@@ -715,6 +717,7 @@ export default function App() {
         onOpenOrders={() => setOrdersOpen(true)}
         onOpenMessages={() => handleOpenMessages()}
         onOpenGmail={() => setGmailOpen(true)}
+        onOpenContacts={() => setContactsOpen(true)}
       />
 
       {toastMsg && (
@@ -764,6 +767,7 @@ export default function App() {
         onOpenMessages={() => handleOpenMessages()}
         onOpenOrders={() => setOrdersOpen(true)}
         onOpenGmail={() => setGmailOpen(true)}
+        onOpenContacts={() => setContactsOpen(true)}
         onOpenCommissionPayment={() => setCommissionModalOpen(true)}
       />
 
@@ -847,6 +851,31 @@ export default function App() {
         open={commissionModalOpen}
         commissionRatePct={commissionRatePct}
         onClose={() => setCommissionModalOpen(false)}
+      />
+
+      <ContactsModal
+        open={contactsOpen}
+        isCheckingAuth={isCheckingAuth}
+        needsAuth={needsAuth}
+        googleUser={googleUser}
+        accessToken={googleAccessToken}
+        isLoggingIn={isGoogleLoggingIn}
+        authNotice={authNotice}
+        onSignIn={async () => {
+          await handleGoogleSignIn();
+        }}
+        onSignOut={handleGoogleSignOut}
+        onUnauthorized={handleGoogleUnauthorized}
+        onComposeEmail={(contactEmail, contactName) => {
+          setContactsOpen(false);
+          setGmailInitialCompose({
+            to: contactEmail,
+            subject: contactName ? `تواصل من DAR AL-TAJ — ${contactName}` : 'تواصل من DAR AL-TAJ',
+            body: '',
+          });
+          setGmailOpen(true);
+        }}
+        onClose={() => setContactsOpen(false)}
       />
     </div>
   );

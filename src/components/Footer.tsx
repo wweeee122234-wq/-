@@ -7,6 +7,7 @@ interface FooterProps {
   onOpenMessages: () => void;
   onOpenOrders: () => void;
   onOpenGmail: () => void;
+  onOpenContacts: () => void;
   onOpenCommissionPayment: () => void;
 }
 
@@ -16,6 +17,7 @@ export function Footer({
   onOpenMessages,
   onOpenOrders,
   onOpenGmail,
+  onOpenContacts,
   onOpenCommissionPayment,
 }: FooterProps) {
   return (
@@ -28,16 +30,16 @@ export function Footer({
             </div>
             <p className="mt-3 max-w-sm text-xs leading-relaxed text-[#9b9588]">
               دار متخصصة في بيع وشراء واستبدال الساعات السويسرية الفاخرة الجديدة والمستعملة
-              عبر منصة مباشرة بين البائعين والمشترين.
+              بشفافية كاملة وعمولة منصة واضحة.
             </p>
             <div className="mt-4 flex items-center gap-4 text-[11px] text-[#b5ad9e]">
               <span className="flex items-center gap-1.5">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#c9a96e]" />
-                <span>توثيق البائعين والمشترين</span>
+                <span>حساب عمولة منفصل للمنصة</span>
               </span>
               <span className="flex items-center gap-1.5">
                 <Lock className="h-3.5 w-3.5 text-[#c9a96e]" />
-                <span>مدفوعات مشفّرة وآمنة</span>
+                <span>بيانات التحويل محمية ومخفية</span>
               </span>
             </div>
           </div>
@@ -88,6 +90,15 @@ export function Footer({
                   className="cursor-pointer transition-colors hover:text-[#f3efe6]"
                 >
                   بريد <span dir="ltr">Gmail</span>
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={onOpenContacts}
+                  className="cursor-pointer transition-colors hover:text-[#f3efe6]"
+                >
+                  جهات الاتصال (<span dir="ltr">Contacts</span>)
                 </button>
               </li>
             </ul>

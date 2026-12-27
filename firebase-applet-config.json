@@ -3,10 +3,10 @@
   "appId": "1:940404717633:web:2bb8fde4ce14dc87e6aec0",
   "apiKey": "AIzaSyCE0obmu-fgkwf0eYvl1GZVir1pYMb02fk",
   "authDomain": "gen-lang-client-0468219114.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-daraltajhorology-21a5ebb9-16d0-44d3-9efe-a9729b30f638",
   "storageBucket": "gen-lang-client-0468219114.firebasestorage.app",
   "messagingSenderId": "940404717633",
   "measurementId": "",
   "oAuthClientId": "940404717633-34iubuhggfc3j5o8ldfrqhfo0o7ft8ci.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "recaptchaSiteKey": "",
+  "firestoreDatabaseId": "ai-studio-daraltajhorology-21a5ebb9-16d0-44d3-9efe-a9729b30f638"
 }

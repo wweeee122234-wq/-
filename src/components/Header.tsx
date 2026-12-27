@@ -12,6 +12,7 @@ interface HeaderProps {
   onOpenOrders: () => void;
   onOpenMessages: () => void;
   onOpenGmail: () => void;
+  onOpenContacts: () => void;
 }
 
 const NAV_ITEMS: { id: AppSectionId; label: string }[] = [
@@ -30,6 +31,7 @@ export function Header({
   onOpenOrders,
   onOpenMessages,
   onOpenGmail,
+  onOpenContacts,
 }: HeaderProps) {
   return (
     <header className="fixed inset-x-0 top-0 z-40 border-b border-[#c9a96e]/15 bg-[#0a0b0e]">
@@ -87,6 +89,16 @@ export function Header({
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
             )}
           </button>
+          <button
+            type="button"
+            onClick={onOpenContacts}
+            className="flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border-b border-transparent pb-0.5 text-sm text-[#aba496] transition-colors duration-200 hover:border-[#c9a96e]/50 hover:text-[#f3efe6] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#c9a96e]"
+          >
+            <span>جهات الاتصال</span>
+            {isGmailConnected && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+            )}
+          </button>
         </nav>
 
         {/* Zone 3: Primary Cart CTA */}
@@ -108,7 +120,7 @@ export function Header({
       {/* Compact mobile section tabs */}
       <nav
         aria-label="تنقل الجوال"
-        className="flex items-center justify-around border-t border-white/6 bg-[#0b0c10] px-2 py-2 md:hidden"
+        className="flex items-center justify-between gap-3 overflow-x-auto border-t border-white/6 bg-[#0b0c10] px-3 py-2 md:hidden"
       >
         {NAV_ITEMS.map((item) => (
           <button
@@ -142,6 +154,13 @@ export function Header({
           className="whitespace-nowrap shrink-0 text-[11px] font-medium text-[#9e978a]"
         >
           <span dir="ltr">Gmail</span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenContacts}
+          className="whitespace-nowrap shrink-0 text-[11px] font-medium text-[#9e978a]"
+        >
+          جهات الاتصال
         </button>
       </nav>
     </header>
